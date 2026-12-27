@@ -391,7 +391,7 @@
     interval.step = "1";
     interval.value = String(settings[profile].idleMinutes);
     interval.title = "뮤즈 답변이 없을 때 다시 깨우기까지 기다릴 시간(분)";
-    interval.setAttribute("aria-label", `${profile === "main" ? "메인뮤즈" : "일반 뮤즈"} 깨우기 주기(분)`);
+    interval.setAttribute("aria-label", `${profile === "main" ? "메인뮤즈" : "일반 뮤즈"} 주기(분)`);
     interval.style.cssText = "box-sizing:border-box;width:42px;padding:3px 2px;border:1px solid #756780;border-radius:5px;background:#29252e;color:#fff;font:11px system-ui,sans-serif";
     interval.addEventListener("change", () => {
       const minutes = Math.min(240, Math.max(1, Math.floor(Number(interval.value) || DEFAULT_IDLE_MINUTES)));

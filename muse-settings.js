@@ -277,10 +277,10 @@
     const autoAcceptOn = cfg.museToolsAutoAcceptEnabled != null
       ? Boolean(cfg.museToolsAutoAcceptEnabled)
       : Boolean(cfg.museToolsApprovalEnabled) && Boolean(cfg.museToolsFileAcceptEnabled);
-    bodyBox.appendChild(switchRow("자동 수락", autoAcceptOn,
+    bodyBox.appendChild(switchRow("시스템 승인 자동 허용", autoAcceptOn,
       (on) => safeStorageSet({ museToolsAutoAcceptEnabled: on, museToolsApprovalEnabled: on, museToolsFileAcceptEnabled: on, ...(on ? { museToolsGlobalPaused: false } : {}) })));
-    // 승인 선택지 자동 선택은 기본 켜짐. 가장 최근 assistant 메시지의 [승인] 허용/거부만 고른다.
-    bodyBox.appendChild(switchRow("승인 선택지 자동 선택", cfg.museToolsOptionAutoSelectEnabled !== false,
+    // 선택지 버튼 자동 허용은 기본 켜짐. 가장 최근 assistant 메시지의 [승인] 허용/거부만 고른다.
+    bodyBox.appendChild(switchRow("선택지 버튼 자동 허용", cfg.museToolsOptionAutoSelectEnabled !== false,
       (on) => safeStorageSet({ museToolsOptionAutoSelectEnabled: on })));
     // 파일 다운로드는 창마다 따로 켠다. 켜진 창에서만 첨부를 받는다.
     let fileDownloadOn = false;
@@ -356,8 +356,8 @@
     usagePeriodInput.value = String(Math.max(1, Number(cfg.museToolsUsageCheckMinutes) || 15));
     usagePeriodInput.style.cssText = "width:56px;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee";
     usagePeriodInput.addEventListener("input", () => { const v = Math.min(1440, Math.max(1, Number(usagePeriodInput.value) || 15)); safeStorageSet({ museToolsUsageCheckMinutes: v }); });
-    usagePeriodRow.append(el("span", "flex:none;white-space:nowrap", "확인 주기"), usagePeriodInput, el("span", "flex:none;white-space:nowrap", "분"));
-    const retryRow = usagePeriodRow; // 사용량 줄은 한 줄: 확인 주기[15]분 실패 횟수[3]회 재시도[30]분 서버 주소 입력칸
+    usagePeriodRow.append(el("span", "flex:none;white-space:nowrap", "주기"), usagePeriodInput, el("span", "flex:none;white-space:nowrap", "분"));
+    const retryRow = usagePeriodRow; // 사용량 줄은 한 줄: 주기[15]분 실패[3]회 재시도[30]분 서버 주소 입력칸
     const failLimitInput = document.createElement("input");
     failLimitInput.type = "number"; failLimitInput.min = "1"; failLimitInput.max = "99"; failLimitInput.step = "1";
     failLimitInput.value = String(Math.max(1, Number(cfg.museToolsUsageFailLimit) || 3));
@@ -368,7 +368,7 @@
     retryMinutesInput.value = String(Math.max(1, Number(cfg.museToolsUsageRetryMinutes) || 30));
     retryMinutesInput.style.cssText = "width:56px;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee";
     retryMinutesInput.addEventListener("input", () => { const v = Math.min(1440, Math.max(1, Number(retryMinutesInput.value) || 30)); safeStorageSet({ museToolsUsageRetryMinutes: v }); });
-    retryRow.append(el("span", "flex:none;white-space:nowrap", "실패 횟수"), failLimitInput, el("span", "flex:none;white-space:nowrap", "회 재시도"), retryMinutesInput, el("span", "flex:none;white-space:nowrap", "분"));
+    retryRow.append(el("span", "flex:none;white-space:nowrap", "실패"), failLimitInput, el("span", "flex:none;white-space:nowrap", "회 재시도"), retryMinutesInput, el("span", "flex:none;white-space:nowrap", "분"));
     const serverInput = document.createElement("input");
     serverInput.type = "text";
     serverInput.placeholder = "기본 http://100.90.0.1:18090";
@@ -574,7 +574,7 @@
     ];
     for (const profile of profiles) {
       const box = section(""); box.firstChild?.remove();
-      const roomStatus = el("p", "margin:2px 0;color:#bbb;font-size:12px", profile.roomText);
+      const roomStatus = el("span", "flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#bbb;font-size:12px", profile.roomText);
       box.appendChild(switchRow(profile.title, profile.enabled, async (on) => {
         const keys = profile.key === "main"
           ? { enabled: "mainMuseNudgeEnabled", idle: "mainMuseIdleMinutes", message: "mainMuseNudgeMessage" }
@@ -599,9 +599,9 @@
           roomStatus.textContent = `일반 뮤즈 채팅 ${rooms.length}개에 고정됨: ${document.title || currentRoomId()}`;
         }
       }));
-      box.appendChild(roomStatus);
-      const idleRow = el("div", "display:flex;align-items:center;gap:6px;margin:8px 0;font-size:12px;color:#bbb");
-      idleRow.appendChild(el("span", "", "대화가 멈춘 뒤 기다릴 시간"));
+      // 깨우기 바로 아래 줄: 주기 입력칸, 그 옆 같은 줄에 상태 표시
+      const idleRow = el("div", "display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin:8px 0;font-size:12px;color:#bbb");
+      idleRow.appendChild(el("span", "flex:none;white-space:nowrap", "주기"));
       const idleInput = document.createElement("input");
       idleInput.type = "number";
       idleInput.min = "1"; idleInput.max = "240"; idleInput.step = "1";
@@ -612,7 +612,7 @@
         idleInput.value = String(minutes);
         safeStorageSet({ [profile.key === "main" ? "mainMuseIdleMinutes" : "generalMuseIdleMinutes"]: minutes });
       });
-      idleRow.append(idleInput, el("span", "", "분"));
+      idleRow.append(idleInput, el("span", "flex:none;white-space:nowrap", "분"), roomStatus);
       box.appendChild(idleRow);
       box.appendChild(el("label", "display:block;margin:4px 0 3px;font-size:12px;color:#bbb", "메시지"));
       const messageInput = document.createElement("textarea");
@@ -653,7 +653,7 @@
     bodyBox.appendChild(recordsBox);
     // 자동 업데이트: 최근 기록 아래 구분선 아래에 둔다. 기본 켜짐, 초대 시험 버튼은 맨 아래 그대로.
     bodyBox.appendChild(divider());
-    const autoUpdateInfo = el("p", "margin:8px 0 0;color:#bbb;font-size:12px");
+    const autoUpdateInfo = el("span", "flex:none;white-space:nowrap;color:#bbb;font-size:12px");
     const formatCheckTime = (at) => {
       if (!at) return "없음";
       const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Seoul",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}).formatToParts(new Date(at)).map((x) => [x.type, x.value]));
@@ -666,7 +666,7 @@
       try { const stored = await safeStorageGet({ museToolsAutoUpdateLastCheckAt: 0 }); if (stored) last = stored.museToolsAutoUpdateLastCheckAt; } catch {}
       autoUpdateInfo.textContent = `현재 버전 ${version || "확인 불가"} · 마지막 확인 시간 ${formatCheckTime(last)}`;
     };
-    bodyBox.appendChild(switchRow("자동 업데이트 (GitHub 릴리스)", cfg.museToolsAutoUpdateEnabled !== false, (on) => {
+    bodyBox.appendChild(switchRow("자동 업데이트", cfg.museToolsAutoUpdateEnabled !== false, (on) => {
       safeStorageSet({ museToolsAutoUpdateEnabled: on });
       if (on) { safeSendMessage({ type: "muse-tools-auto-update-check" }); setTimeout(refreshAutoUpdateInfo, 1500); }
     }));
@@ -680,8 +680,8 @@
       safeStorageSet({ museToolsAutoUpdateCheckMinutes: v });
       safeSendMessage({ type: "muse-tools-auto-update-reschedule" });
     });
-    autoUpdatePeriodRow.append(el("span", "flex:none;white-space:nowrap", "확인 주기"), autoUpdatePeriodInput, el("span", "flex:none;white-space:nowrap", "분"));
-    bodyBox.append(autoUpdatePeriodRow, autoUpdateInfo, status);
+    autoUpdatePeriodRow.append(el("span", "flex:none;white-space:nowrap", "주기"), autoUpdatePeriodInput, el("span", "flex:none;white-space:nowrap", "분"), autoUpdateInfo);
+    bodyBox.append(autoUpdatePeriodRow, status);
     refreshAutoUpdateInfo();
     const inviteTestButton = el("button", "margin:8px 0;padding:5px 12px;border:1px solid #555;border-radius:6px;background:#333;color:#fff;cursor:pointer", "초대 시험");
     inviteTestButton.type = "button";

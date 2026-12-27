@@ -2,7 +2,8 @@ const SHARED_FOLDER_CHECK = "muse-tools-shared-folder-version-check";
 const WAKE_CHECK = "muse-tools-wake-check";
 const AUTO_UPDATE_CHECK = "muse-tools-auto-update-check";
 const AUTO_UPDATE_PERIOD_MINUTES = 15; // 확인 주기 기본값 15분, 설정에서 바꾼다
-const AUTO_UPDATE_RELEASE_API = "https://api.github.com/repos/ssokka/muse/releases/latest";
+const AUTO_UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/manifest.json";
+const AUTO_UPDATE_ARCHIVE_URL = "https://github.com/ssokka/muse-tools/archive/refs/heads/main.zip";
 
 async function ensureWakeCheck() {
   const alarm = await chrome.alarms.get(WAKE_CHECK);
@@ -116,8 +117,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 
-// 자동 업데이트: 기본 켜짐. 토글이 켜진 경우에만 확인 주기(기본 15분)마다 GitHub 릴리스를 확인하고,
-// 지금 버전보다 새 muse-tools zip이 있으면 같은 버전은 한 번만 내려받는다.
+// 자동 업데이트: 기본 켜짐. 토글이 켜진 경우에만 확인 주기(기본 15분)마다
+// ssokka/muse-tools 저장소 manifest.json 원본을 확인하고, 지금 버전보다 최신 버전이 높으면
+// 저장소 main 압축 파일을 같은 버전 한 번만 내려받는다.
 async function ensureAutoUpdateCheck() {
   try {
     const cfg = await chrome.storage.local.get({ museToolsAutoUpdateCheckMinutes: AUTO_UPDATE_PERIOD_MINUTES });
@@ -150,28 +152,25 @@ async function checkAutoUpdate() {
     const cfg = await chrome.storage.local.get({ museToolsAutoUpdateEnabled: true, museToolsAutoUpdateDownloadedVersion: "" });
     if (!cfg.museToolsAutoUpdateEnabled) return;
     try { await chrome.storage.local.set({ museToolsAutoUpdateLastCheckAt: Date.now() }); } catch {}
-    const res = await fetch(AUTO_UPDATE_RELEASE_API, { cache: "no-store", headers: { Accept: "application/vnd.github+json" } });
+    const res = await fetch(AUTO_UPDATE_MANIFEST_URL, { cache: "no-store" });
     if (!res.ok) return;
-    const release = await res.json();
-    const assets = Array.isArray(release?.assets) ? release.assets : [];
-    const asset = assets.find((a) => /^muse-tools-\d+\.\d+\.\d+\.zip$/i.test(a?.name || ""))
-      || assets.find((a) => /\.zip$/i.test(a?.name || ""));
-    if (!asset?.browser_download_url) return;
-    const version = (String(asset.name).match(/(\d+\.\d+\.\d+)/) || String(release?.tag_name || "").match(/(\d+\.\d+\.\d+)/) || [])[1];
+    const remoteManifest = await res.json();
+    const version = (String(remoteManifest?.version || "").match(/^(\d+\.\d+\.\d+)$/) || [])[1];
     if (!version) return;
     if (compareVersions(version, chrome.runtime.getManifest().version) <= 0) return;
     if (cfg.museToolsAutoUpdateDownloadedVersion === version) return;
-    // 먼저 기록해 15분 확인이 겹쳐도 같은 버전을 두 번 받지 않는다.
+    const filename = `muse-tools-${version}.zip`;
+    // 먼저 기록해 확인이 겹쳐도 같은 버전을 두 번 받지 않는다.
     await chrome.storage.local.set({ museToolsAutoUpdateDownloadedVersion: version });
     try {
-      await chrome.downloads.download({ url: asset.browser_download_url, filename: asset.name, saveAs: false, conflictAction: "uniquify" });
-      await recordAutoUpdate(`자동 업데이트 다운로드: ${asset.name}`);
+      await chrome.downloads.download({ url: AUTO_UPDATE_ARCHIVE_URL, filename, saveAs: false, conflictAction: "uniquify" });
+      await recordAutoUpdate(`자동 업데이트 다운로드: ${filename}`);
     } catch (e) {
       await chrome.storage.local.set({ museToolsAutoUpdateDownloadedVersion: "" });
-      await recordAutoUpdate(`자동 업데이트 다운로드 실패: ${asset.name} (${e?.message || e})`);
+      await recordAutoUpdate(`자동 업데이트 다운로드 실패: ${filename} (${e?.message || e})`);
     }
   } catch {
-    // 릴리스 확인 실패가 확장 동작을 막지 않는다. 다음 15분 확인에서 다시 본다.
+    // manifest 확인 실패가 확장 동작을 막지 않는다. 다음 확인 주기에서 다시 본다.
   } finally {
     autoUpdateRunning = false;
   }

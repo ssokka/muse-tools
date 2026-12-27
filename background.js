@@ -157,6 +157,7 @@ async function checkAutoUpdate() {
     const remoteManifest = await res.json();
     const version = (String(remoteManifest?.version || "").match(/^(\d+\.\d+\.\d+)$/) || [])[1];
     if (!version) return;
+    try { await chrome.storage.local.set({ museToolsAutoUpdateLatestVersion: version }); } catch {}
     if (compareVersions(version, chrome.runtime.getManifest().version) <= 0) return;
     if (cfg.museToolsAutoUpdateDownloadedVersion === version) return;
     const filename = `muse-tools-${version}.zip`;

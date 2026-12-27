@@ -36,6 +36,8 @@
     museToolsAutoUpdateEnabled: true,
     museToolsAutoUpdateCheckMinutes: 15,
     museToolsAutoUpdateLastCheckAt: 0,
+    museToolsAutoUpdateLatestVersion: "",
+    museToolsRecentRecordLimit: 10,
     museToolsOptionAutoSelectEnabled: true,
     museToolsUsageFailCount: 0,
     museToolsUsageAutoOff: false,
@@ -356,8 +358,8 @@
     usagePeriodInput.value = String(Math.max(1, Number(cfg.museToolsUsageCheckMinutes) || 15));
     usagePeriodInput.style.cssText = "width:56px;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee";
     usagePeriodInput.addEventListener("input", () => { const v = Math.min(1440, Math.max(1, Number(usagePeriodInput.value) || 15)); safeStorageSet({ museToolsUsageCheckMinutes: v }); });
-    usagePeriodRow.append(el("span", "flex:none;white-space:nowrap", "주기"), usagePeriodInput, el("span", "flex:none;white-space:nowrap", "분"));
-    const retryRow = usagePeriodRow; // 사용량 줄은 한 줄: 주기[15]분 실패[3]회 재시도[30]분 서버 주소 입력칸
+    const retryRow = usagePeriodRow;
+    retryRow.id = "muse-tools-usage-send-row";
     const failLimitInput = document.createElement("input");
     failLimitInput.type = "number"; failLimitInput.min = "1"; failLimitInput.max = "99"; failLimitInput.step = "1";
     failLimitInput.value = String(Math.max(1, Number(cfg.museToolsUsageFailLimit) || 3));
@@ -368,7 +370,6 @@
     retryMinutesInput.value = String(Math.max(1, Number(cfg.museToolsUsageRetryMinutes) || 30));
     retryMinutesInput.style.cssText = "width:56px;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee";
     retryMinutesInput.addEventListener("input", () => { const v = Math.min(1440, Math.max(1, Number(retryMinutesInput.value) || 30)); safeStorageSet({ museToolsUsageRetryMinutes: v }); });
-    retryRow.append(el("span", "flex:none;white-space:nowrap", "실패"), failLimitInput, el("span", "flex:none;white-space:nowrap", "회 재시도"), retryMinutesInput, el("span", "flex:none;white-space:nowrap", "분"));
     const serverInput = document.createElement("input");
     serverInput.type = "text";
     serverInput.placeholder = "기본 http://100.90.0.1:18090";
@@ -382,7 +383,12 @@
       }
       loadNames();
     });
-    retryRow.appendChild(serverInput);
+    // 사용량 전송 한 줄 순서: 주소 입력칸, 주기, 실패, 재시도
+    retryRow.append(
+      serverInput,
+      el("span", "flex:none;white-space:nowrap", "주기"), usagePeriodInput, el("span", "flex:none;white-space:nowrap", "분"),
+      el("span", "flex:none;white-space:nowrap", "실패"), failLimitInput, el("span", "flex:none;white-space:nowrap", "회"),
+      el("span", "flex:none;white-space:nowrap", "재시도"), retryMinutesInput, el("span", "flex:none;white-space:nowrap", "분"));
     usageBox.appendChild(retryRow);
     const permitButton = el("button", "flex:none;margin:0;padding:5px 12px;border:1px solid #89749b;border-radius:6px;background:#4b3a58;color:#fff;cursor:pointer", "허락 받기");
     permitButton.type = "button";
@@ -397,7 +403,9 @@
       loadNames();
     });
     permitButton.style.display = "none";
-    retryRow.appendChild(permitButton);
+    const permitRow = el("div", "display:flex;justify-content:flex-end;margin:0");
+    permitRow.appendChild(permitButton);
+    usageBox.appendChild(permitRow);
     const refreshPermitButton = async () => {
       const value = normalizeUsageServer(serverInput.value.trim()) || "http://100.90.0.1:18090";
       try {
@@ -630,41 +638,147 @@
       window.__museToolsSafeSection(() => bodyBox.appendChild(box));
     }
 
-    // 최근 기록
-    const recordsBox = section("최근 기록");
-    const grouped = new Map();
-    for (const r of [...(cfg.museToolsApprovalHistory || []), ...(cfg.museToolsFileHistory || [])]) {
-      const key = String(r?.text || r?.message || r);
-      const prev = grouped.get(key);
-      grouped.set(key, { ...(typeof r === "object" ? r : { text: key }), count: (prev?.count || 0) + 1 });
-    }
-    const records = [...grouped.values()].slice(-10).reverse();
-    if (!records.length) {
-      recordsBox.appendChild(el("p", "color:#bbb;font-size:12px", "기록 없음"));
-    } else {
+    // 최근 기록: 승인·선택·파일 기록을 시간순으로 합쳐 표시하고, 종류별 색·두 글자(승인/선택/파일)로 구분한다.
+    const recordsBox = section("");
+    const recordsHead = el("div", "display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin:0 0 4px;font-size:12px;color:#bbb");
+    recordsHead.id = "muse-tools-records-head";
+    const recordLimitInput = document.createElement("input");
+    recordLimitInput.type = "number"; recordLimitInput.min = "1"; recordLimitInput.max = "50"; recordLimitInput.step = "1";
+    recordLimitInput.value = String(Math.min(50, Math.max(1, Number(cfg.museToolsRecentRecordLimit) || 10)));
+    recordLimitInput.setAttribute("aria-label", "최근 기록 표시 개수");
+    recordLimitInput.style.cssText = "width:56px;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee";
+    const recordsDeleteButton = el("button", "flex:none;padding:4px 12px;border:1px solid #a55;border-radius:6px;background:#5a2b2b;color:#fff;cursor:pointer", "삭제");
+    recordsDeleteButton.type = "button";
+    // 최근 기록 제목 아래 줄에 표시 개수 설정과 삭제 버튼을 같은 줄로: 표시[10] 삭제
+    recordsHead.append(el("h3", "margin:0;font-size:13px;color:#fff;flex:none;white-space:nowrap", "최근 기록"));
+    recordsBox.appendChild(recordsHead);
+    const recordsControlRow = el("div", "display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin:0 0 4px;font-size:12px;color:#bbb");
+    recordsControlRow.append(
+      el("span", "flex:none;white-space:nowrap", "표시"), recordLimitInput, recordsDeleteButton);
+    recordsBox.appendChild(recordsControlRow);
+    const recordsListBox = el("div", "");
+    recordsBox.appendChild(recordsListBox);
+    let approvalRecords = Array.isArray(cfg.museToolsApprovalHistory) ? cfg.museToolsApprovalHistory : [];
+    let fileRecords = Array.isArray(cfg.museToolsFileHistory) ? cfg.museToolsFileHistory : [];
+    const recordTime = (r) => Number(r?.at || r?.time || r?.timestamp) || 0;
+    const formatRecordTime = (at) => {
+      if (!at) return "";
+      const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Seoul",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}).formatToParts(new Date(at)).map((x) => [x.type, x.value]));
+      return `${p.year}-${p.month}-${p.day} ${p.hour === "24" ? "00" : p.hour}:${p.minute}:${p.second}`;
+    };
+    const renderRecords = () => {
+      const limit = Math.min(50, Math.max(1, Number(recordLimitInput.value) || 10));
+      const grouped = new Map();
+      const kindOf = (r, fallback) => /선택지|선택/.test(String(r?.text || r?.message || r)) ? { kind: "선택", color: "#8ecae6" } : fallback;
+      const merged = [
+        ...approvalRecords.map((r) => ({ record: r, ...kindOf(r, { kind: "승인", color: "#cdbfe0" }) })),
+        ...fileRecords.map((r) => ({ record: r, ...kindOf(r, { kind: "파일", color: "#9fd3a8" }) }))
+      ].sort((a, b) => recordTime(a.record) - recordTime(b.record));
+      for (const item of merged) {
+        const text = String(item.record?.text || item.record?.message || item.record);
+        const key = item.kind + "\n" + text;
+        const prev = grouped.get(key);
+        grouped.set(key, { ...item, text, at: recordTime(item.record), count: (prev?.count || 0) + 1 });
+      }
+      const records = [...grouped.values()].sort((a, b) => b.at - a.at).slice(0, limit);
+      if (!records.length) {
+        recordsListBox.replaceChildren(el("p", "color:#bbb;font-size:12px;margin:4px 0", "기록 없음"));
+        return;
+      }
       const list = el("ul", "margin:4px 0;padding-left:0;list-style:none;width:100%;font-size:12px;color:#ccc");
       for (const record of records) {
-        const at = record?.at || record?.time || record?.timestamp;
-        const time = at ? (() => { const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Seoul",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}).formatToParts(new Date(at)).map((x) => [x.type, x.value])); return `${p.year}-${p.month}-${p.day} ${p.hour === "24" ? "00" : p.hour}:${p.minute}:${p.second}`; })() : "";
-        list.appendChild(el("li", "margin:2px 0;width:100%;word-break:break-all;text-align:left", (time ? time + " " : "") + String(record?.text || record?.message || record) + (record?.count > 1 ? ` (${record.count}회)` : "")));
+        const li = el("li", "margin:2px 0;width:100%;word-break:break-all;text-align:left");
+        const time = formatRecordTime(record.at);
+        if (time) li.appendChild(el("span", "color:#999", time + " "));
+        li.appendChild(el("span", `color:${record.color};font-weight:700`, record.kind + " "));
+        li.appendChild(el("span", "", record.text + (record.count > 1 ? ` (${record.count}회)` : "")));
+        list.appendChild(li);
       }
-      recordsBox.appendChild(list);
-    }
+      recordsListBox.replaceChildren(list);
+    };
+    // 표시 개수를 바꾸면 저장하고 목록에 즉시 반영한다.
+    recordLimitInput.addEventListener("input", () => {
+      const v = Math.min(50, Math.max(1, Number(recordLimitInput.value) || 10));
+      safeStorageSet({ museToolsRecentRecordLimit: v });
+      renderRecords();
+    });
+    // 삭제는 확인 버튼을 눌렀을 때만 승인·파일 기록을 모두 지운다.
+    let recordsDeleteConfirm = null;
+    recordsDeleteButton.addEventListener("click", () => {
+      recordsDeleteConfirm?.remove();
+      const box = el("div", "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:10;width:300px;max-width:calc(100% - 32px);box-sizing:border-box;padding:14px;border:1px solid #666;border-radius:12px;background:#262626;color:#eee;box-shadow:0 8px 30px #000c");
+      box.id = "muse-tools-records-delete-confirm";
+      box.appendChild(el("p", "margin:0 0 12px;font-size:13px", "최근 기록을 모두 삭제할까요?"));
+      const row = el("div", "display:flex;gap:8px;justify-content:flex-end");
+      const cancel = el("button", "padding:5px 14px;border:1px solid #666;border-radius:6px;background:#333;color:#fff;cursor:pointer", "취소");
+      cancel.type = "button";
+      cancel.addEventListener("click", () => { box.remove(); if (recordsDeleteConfirm === box) recordsDeleteConfirm = null; });
+      const confirm = el("button", "padding:5px 14px;border:1px solid #a55;border-radius:6px;background:#5a2b2b;color:#fff;cursor:pointer", "확인");
+      confirm.type = "button";
+      confirm.addEventListener("click", async () => {
+        confirm.disabled = true; cancel.disabled = true;
+        await safeStorageSet({ museToolsApprovalHistory: [], museToolsFileHistory: [] });
+        approvalRecords = []; fileRecords = [];
+        box.remove(); if (recordsDeleteConfirm === box) recordsDeleteConfirm = null;
+        renderRecords();
+        say("최근 기록을 삭제했습니다.");
+      });
+      row.append(cancel, confirm);
+      box.appendChild(row);
+      recordsDeleteConfirm = box;
+      panel.appendChild(box);
+    });
+    renderRecords();
+    try { chrome.storage?.onChanged?.addListener((changes) => {
+      let changed = false;
+      if (changes.museToolsApprovalHistory) { approvalRecords = changes.museToolsApprovalHistory.newValue || []; changed = true; }
+      if (changes.museToolsFileHistory) { fileRecords = changes.museToolsFileHistory.newValue || []; changed = true; }
+      if (changed) renderRecords();
+    }); } catch {}
     bodyBox.appendChild(recordsBox);
     // 자동 업데이트: 최근 기록 아래 구분선 아래에 둔다. 기본 켜짐, 초대 시험 버튼은 맨 아래 그대로.
     bodyBox.appendChild(divider());
-    const autoUpdateInfo = el("span", "flex:none;white-space:nowrap;color:#bbb;font-size:12px");
+    const versionField = (label) => {
+      const input = document.createElement("input");
+      input.type = "text"; input.readOnly = true;
+      input.setAttribute("aria-label", label);
+      input.style.cssText = "width:72px;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee;text-align:center";
+      return input;
+    };
+    const currentVersionField = versionField("현재 버전");
+    const latestVersionField = versionField("신규 버전");
+    const autoUpdateCheckField = el("span", "flex:none;white-space:nowrap;color:#bbb;font-size:12px");
     const formatCheckTime = (at) => {
       if (!at) return "없음";
       const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Seoul",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}).formatToParts(new Date(at)).map((x) => [x.type, x.value]));
       return `${p.year}-${p.month}-${p.day} ${p.hour === "24" ? "00" : p.hour}:${p.minute}:${p.second}`;
     };
+    const compareVersionText = (a, b) => {
+      const pa = String(a || "").split(".").map((n) => Number(n) || 0);
+      const pb = String(b || "").split(".").map((n) => Number(n) || 0);
+      for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+        if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+      }
+      return 0;
+    };
     const refreshAutoUpdateInfo = async () => {
       let version = "";
       try { version = chrome.runtime.getManifest().version; } catch {}
       let last = cfg.museToolsAutoUpdateLastCheckAt;
-      try { const stored = await safeStorageGet({ museToolsAutoUpdateLastCheckAt: 0 }); if (stored) last = stored.museToolsAutoUpdateLastCheckAt; } catch {}
-      autoUpdateInfo.textContent = `현재 버전 ${version || "확인 불가"} · 마지막 확인 시간 ${formatCheckTime(last)}`;
+      let latest = cfg.museToolsAutoUpdateLatestVersion;
+      try {
+        const stored = await safeStorageGet({ museToolsAutoUpdateLastCheckAt: 0, museToolsAutoUpdateLatestVersion: "" });
+        if (stored) { last = stored.museToolsAutoUpdateLastCheckAt; latest = stored.museToolsAutoUpdateLatestVersion; }
+      } catch {}
+      currentVersionField.value = version || "확인 불가";
+      // 신규 칸 기본값은 현재 버전이다. 확인한 신규 버전이 있을 때만 그 값을 보인다.
+      latestVersionField.value = latest || version || "확인 불가";
+      // 신규 버전이 현재보다 높을 때만 색으로 구분한다.
+      const newer = Boolean(version && latest && compareVersionText(latest, version) > 0);
+      latestVersionField.style.color = newer ? "#ffd166" : "#eee";
+      latestVersionField.style.borderColor = newer ? "#ffd166" : "#555";
+      latestVersionField.style.fontWeight = newer ? "700" : "";
+      autoUpdateCheckField.textContent = `확인 ${formatCheckTime(last)}`;
     };
     bodyBox.appendChild(switchRow("자동 업데이트", cfg.museToolsAutoUpdateEnabled !== false, (on) => {
       safeStorageSet({ museToolsAutoUpdateEnabled: on });
@@ -680,7 +794,9 @@
       safeStorageSet({ museToolsAutoUpdateCheckMinutes: v });
       safeSendMessage({ type: "muse-tools-auto-update-reschedule" });
     });
-    autoUpdatePeriodRow.append(el("span", "flex:none;white-space:nowrap", "주기"), autoUpdatePeriodInput, el("span", "flex:none;white-space:nowrap", "분"), autoUpdateInfo);
+    autoUpdatePeriodRow.append(el("span", "flex:none;white-space:nowrap", "주기"), autoUpdatePeriodInput, el("span", "flex:none;white-space:nowrap", "분"),
+      el("span", "flex:none;white-space:nowrap", "현재"), currentVersionField,
+      el("span", "flex:none;white-space:nowrap", "신규"), latestVersionField, autoUpdateCheckField);
     bodyBox.append(autoUpdatePeriodRow, status);
     refreshAutoUpdateInfo();
     const inviteTestButton = el("button", "margin:8px 0;padding:5px 12px;border:1px solid #555;border-radius:6px;background:#333;color:#fff;cursor:pointer", "초대 시험");

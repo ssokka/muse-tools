@@ -66,6 +66,12 @@
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
+  const previousVersion = previousInstance?.version || "";
+  // 옛 인스턴스보다 높은 버전으로 시작했으면 자동 업데이트로 적용된 새 인스턴스다.
+  // 성공 기록은 옛 인스턴스가 아니라 이 새 인스턴스가 남긴다(아래 recordHotSuccess).
+  // 옛 인스턴스가 뒤늦게 쓰면 새 인스턴스 메모리의 기록 배열에 덮여 사라지기 때문이다.
+  const hotAppliedFromPrevious = Boolean(previousInstance)
+    && compareScriptVersions(SCRIPT_VERSION, previousVersion) > 0;
   if (previousInstance && !window.__museToolsHotForce
       && compareScriptVersions(SCRIPT_VERSION, previousInstance.version || SCRIPT_VERSION) <= 0) return;
   window.__museToolsHotForce = false;
@@ -86,13 +92,17 @@
   const nativeClearInterval = window.clearInterval.bind(window);
   const nativeSetTimeout = window.setTimeout.bind(window);
   const nativeClearTimeout = window.clearTimeout.bind(window);
+  // 정리된 옛 인스턴스의 비동기 이어짐이 타이머·관찰자를 다시 만들지 못하게 막는다.
+  // (tornDown 선언은 아래에 있지만 호출 시점에는 이미 초기화된 뒤다.)
   const setInterval = (fn, ms, ...args) => {
+    if (tornDown) return 0;
     const id = nativeSetInterval(fn, ms, ...args);
     trackedTimers.add(id);
     return id;
   };
   const clearInterval = (id) => { trackedTimers.delete(id); nativeClearInterval(id); };
   const setTimeout = (fn, ms, ...args) => {
+    if (tornDown) return 0;
     const id = nativeSetTimeout((...a) => { trackedTimers.delete(id); fn(...a); }, ms, ...args);
     trackedTimers.add(id);
     return id;
@@ -100,10 +110,12 @@
   const clearTimeout = (id) => { trackedTimers.delete(id); nativeClearTimeout(id); };
   const MutationObserver = class extends window.MutationObserver {
     constructor(callback) { super(callback); trackedObservers.add(this); }
+    observe(...args) { if (!tornDown) super.observe(...args); }
   };
   const ResizeObserver = typeof window.ResizeObserver === "function"
     ? class extends window.ResizeObserver {
         constructor(callback) { super(callback); trackedObservers.add(this); }
+        observe(...args) { if (!tornDown) super.observe(...args); }
       }
     : undefined;
   window.__museToolsRegisterCleanup = (fn) => { if (typeof fn === "function") cleanups.push(fn); };
@@ -116,6 +128,10 @@
     trackedTimers.clear();
     for (const observer of [...trackedObservers]) { try { observer.disconnect(); } catch {} }
     trackedObservers.clear();
+    // 알람 타이머는 위에서 이미 껐고, 남은 등록과 저장소 변경 리스너도 비워
+    // 옛 인스턴스가 다시 깨어나지 않게 한다. (선언은 아래에 있지만 호출 시점에는 초기화 뒤다.)
+    try { alarms.clear(); } catch {}
+    try { changeListeners.clear(); } catch {}
     try {
       document.querySelectorAll('[id^="muse-tools-"], #mainmuse-nudge-panel').forEach((el) => el.remove());
     } catch {}
@@ -303,6 +319,19 @@
       await storageSet({ museToolsApprovalHistory: [...history, { at: Date.now(), text }].slice(-50) });
     } catch {}
   };
+  // 자동 업데이트 성공 기록은 적용된 새 인스턴스가 시작할 때 직접 남긴다.
+  // 저장소를 그때그때 읽어 덧붙이고, storageSet의 변경 알림으로 이 인스턴스의
+  // 메모리 기록 배열도 함께 갱신되므로 뒤 기록에 덮여 사라지지 않는다.
+  const recordHotSuccess = async () => {
+    try {
+      const text = `자동 업데이트 적용: ${SCRIPT_VERSION}`;
+      const cfg = await storageGet({ museToolsApprovalHistory: [] });
+      const history = cfg.museToolsApprovalHistory || [];
+      if (history[history.length - 1]?.text === text) return;
+      await storageSet({ museToolsApprovalHistory: [...history, { at: Date.now(), text }].slice(-50) });
+    } catch {}
+  };
+  if (hotAppliedFromPrevious) recordHotSuccess();
   // 적용은 GM_addElement script 태그로 한다. 새 코드는 페이지 맥락이라 GM_*를
   // 직접 받지 못하므로, 적용 순간에만 window에 GM 다리를 걸어 새 코드 앞부분이
   // 받아 선언하게 하고, 받아 간 직후 다리를 지운다. 상시 노출은 하지 않는다.
@@ -319,7 +348,11 @@
     GM_addElement: typeof GM_addElement === "function" ? GM_addElement : undefined,
     GM_info: typeof GM_info !== "undefined" ? GM_info : undefined
   });
-  const GM_BRIDGE_PRELUDE = [
+  // GM 다리 앞부분과 새 코드를 하나의 함수 범위로 함께 감싼다. 앞부분의
+  // const 선언이 페이지 전역 어휘 범위에 남지 않으므로, 핫 적용을 여러 번
+  // 해도 전역 재선언 문법 오류가 나지 않는다.
+  const wrapHotApplyCode = (code) => [
+    "(() => {",
     "const __gmBridge = window.__museToolsGmBridge || {};",
     "delete window.__museToolsGmBridge;",
     "const GM_getValue = __gmBridge.GM_getValue;",
@@ -333,13 +366,14 @@
     "const GM_unregisterMenuCommand = __gmBridge.GM_unregisterMenuCommand;",
     "const GM_addElement = __gmBridge.GM_addElement;",
     "const GM_info = __gmBridge.GM_info;",
-    ""
+    code,
+    "})();"
   ].join("\n");
   // script 태그를 넣는 순간에만 GM 다리를 걸고, 실행이 끝나면(문법 오류로
   // 실행되지 않은 경우 포함) 바로 지운다. script 실행 중 난 오류(문법 오류
   // 포함)는 window error로 잡아 돌려준다. 오류가 없으면 null이다.
   const runScriptCode = (code) => {
-    const textContent = GM_BRIDGE_PRELUDE + code;
+    const textContent = wrapHotApplyCode(code);
     let scriptEl = null;
     let capturedError = null;
     const onScriptError = (event) => {
@@ -696,7 +730,10 @@ async function checkAutoUpdate() {
     try { await chrome.storage.local.set({ museToolsAutoUpdateLatestVersion: version }); } catch {}
     // 지금 실행 중인 버전보다 높을 때만 방금 받은 새 코드를 새로고침 없이 바로 적용한다.
     if (compareVersions(version, chrome.runtime.getManifest().version) <= 0) return;
-    if (await window.__museToolsHotApply?.(scriptCode, version)) await recordAutoUpdate(`자동 업데이트 적용: ${version}`);
+    // 성공 기록은 여기서(옛 인스턴스) 쓰지 않는다. 적용된 새 인스턴스가
+    // 시작할 때 직접 남긴다. 옛 인스턴스가 뒤늦게 쓰면 새 인스턴스
+    // 메모리의 기록 배열에 덮여 사라진다.
+    await window.__museToolsHotApply?.(scriptCode, version);
   } catch (e) {
     await recordAutoUpdate(`자동 업데이트 실패: ${e?.name || "Error"}: ${e?.message || e}`);
     // 확인 실패가 확장 동작을 막지 않는다. 다음 확인 주기에서 다시 본다.
@@ -1487,6 +1524,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
   }
 
   function placeIcons() {
+    // 정리된 옛 인스턴스의 주기·관찰자 이어짐이 아이콘을 다시 넣지 않게 한다.
+    if (tornDown) return;
     refreshIconDivider();
     dedupeIcons(attachUsageCircle());
     const dock = document.querySelector('[data-hatch-dock-primary-list]');

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.7
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.7 확장 프로그램 Tampermonkey판)
+// @version      1.130.9
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.9 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -11,9 +11,11 @@
 // @grant        GM_deleteValue
 // @grant        GM_listValues
 // @grant        GM_addValueChangeListener
+// @grant        GM_removeValueChangeListener
 // @grant        GM_xmlhttpRequest
 // @grant        GM_download
 // @grant        GM_registerMenuCommand
+// @grant        GM_unregisterMenuCommand
 // @grant        GM_info
 // @connect      muse.ai
 // @connect      raw.githubusercontent.com
@@ -27,7 +29,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.7 Tampermonkey판
+ * muse-tools 1.130.9 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js, muse-files.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -48,14 +50,95 @@
  * - 같은 주소(muse.ai) fetch  -> 브라우저 기본 fetch 그대로 (쿠키 포함 사용량 읽기 유지)
  * - 자동 업데이트               -> Tampermonkey @updateURL/@downloadURL (GitHub 원본 주소)
  *                                  + 확장본의 토글·주기·현재/신규/확인 표시와 zip 내려받기도 그대로 유지
+ *                                  + 새 버전이 있으면 GitHub 원본 muse-tools.user.js를 받아
+ *                                    새로고침 없이 기존 화면·타이머·관찰자를 정리하고 바로 적용
  */
 (() => {
   "use strict";
-  if (window.__museToolsTampermonkey) return;
-  window.__museToolsTampermonkey = true;
+  const compareScriptVersions = (a, b) => {
+    const pa = String(a || "").split(".").map((n) => Number(n) || 0);
+    const pb = String(b || "").split(".").map((n) => Number(n) || 0);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+      if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+    }
+    return 0;
+  };
+  // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
+  // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.9";
+  const hotVersion = String(window.__museToolsHotVersion || "");
+  const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
+  const previousInstance = window.__museToolsTampermonkey;
+  if (previousInstance && !window.__museToolsHotForce
+      && compareScriptVersions(SCRIPT_VERSION, previousInstance.version || SCRIPT_VERSION) <= 0) return;
+  window.__museToolsHotForce = false;
+  // 새 코드가 실행을 시작하면 옛 인스턴스를 먼저 정리한다. 중복 실행 방지:
+  // 같은 버전·낮은 버전은 위에서 돌아가고, 적용 중 표시는 hotApply가 관리한다.
+  try { previousInstance?.teardown?.(); } catch {}
 
-  const SCRIPT_VERSION = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.7";
   const nativeFetch = window.fetch.bind(window);
+  const ownSource = (typeof GM_info !== "undefined" && GM_info?.scriptSource) || "";
+
+  // ---- 핫 적용 정리 등록부 ----
+  // 이 인스턴스가 만든 타이머·관찰자·전역 리스너·메뉴·저장소 감시를 모아 두었다가
+  // 새 버전 적용 때 한 번에 정리한다. 화면 요소는 muse-tools- 접두 id로 지운다.
+  const cleanups = [];
+  const trackedTimers = new Set();
+  const trackedObservers = new Set();
+  const nativeSetInterval = window.setInterval.bind(window);
+  const nativeClearInterval = window.clearInterval.bind(window);
+  const nativeSetTimeout = window.setTimeout.bind(window);
+  const nativeClearTimeout = window.clearTimeout.bind(window);
+  const setInterval = (fn, ms, ...args) => {
+    const id = nativeSetInterval(fn, ms, ...args);
+    trackedTimers.add(id);
+    return id;
+  };
+  const clearInterval = (id) => { trackedTimers.delete(id); nativeClearInterval(id); };
+  const setTimeout = (fn, ms, ...args) => {
+    const id = nativeSetTimeout((...a) => { trackedTimers.delete(id); fn(...a); }, ms, ...args);
+    trackedTimers.add(id);
+    return id;
+  };
+  const clearTimeout = (id) => { trackedTimers.delete(id); nativeClearTimeout(id); };
+  const MutationObserver = class extends window.MutationObserver {
+    constructor(callback) { super(callback); trackedObservers.add(this); }
+  };
+  const ResizeObserver = typeof window.ResizeObserver === "function"
+    ? class extends window.ResizeObserver {
+        constructor(callback) { super(callback); trackedObservers.add(this); }
+      }
+    : undefined;
+  window.__museToolsRegisterCleanup = (fn) => { if (typeof fn === "function") cleanups.push(fn); };
+  let tornDown = false;
+  const teardownInstance = () => {
+    if (tornDown) return;
+    tornDown = true;
+    for (const fn of cleanups.splice(0).reverse()) { try { fn(); } catch {} }
+    for (const id of [...trackedTimers]) { nativeClearInterval(id); nativeClearTimeout(id); }
+    trackedTimers.clear();
+    for (const observer of [...trackedObservers]) { try { observer.disconnect(); } catch {} }
+    trackedObservers.clear();
+    try {
+      document.querySelectorAll('[id^="muse-tools-"], #mainmuse-nudge-panel').forEach((el) => el.remove());
+    } catch {}
+    // 각 기능 블록의 중복 실행 표시를 지워 새 코드가 다시 시작할 수 있게 한다.
+    // __museToolsKeepActive는 blur 차단 리스너가 이미 걸려 있어 그대로 둔다(중복 방지).
+    delete window.__museToolsAutoAccept;
+    delete window.__museToolsFileDownload;
+    delete window.__museToolsUsage;
+    delete window.__museToolsSettings;
+    delete window.__museToolsReconnect;
+    delete window.__museToolsSafeSection;
+    delete window.__museToolsPanelError;
+    delete window.__museToolsInviteCopyTest;
+    delete window.__museToolsUsageReading;
+    delete window.__museToolsUsageError;
+    if (window.__museToolsTampermonkey?.version === SCRIPT_VERSION) delete window.__museToolsTampermonkey;
+    if (window.__museToolsRegisterCleanup) delete window.__museToolsRegisterCleanup;
+    if (window.__museToolsHotApply?.version === SCRIPT_VERSION) delete window.__museToolsHotApply;
+  };
+  window.__museToolsTampermonkey = { version: SCRIPT_VERSION, teardown: teardownInstance };
 
   // ---- 저장소 (chrome.storage.local) ----
   const changeListeners = new Set();
@@ -64,11 +147,14 @@
     if (watchedKeys.has(key) || typeof GM_addValueChangeListener !== "function") return;
     watchedKeys.add(key);
     try {
-      GM_addValueChangeListener(key, (name, oldValue, newValue, remote) => {
+      const listenerId = GM_addValueChangeListener(key, (name, oldValue, newValue, remote) => {
         if (!remote) return; // 같은 탭 변경은 set에서 직접 알린다
         const changes = { [name]: { oldValue, newValue } };
         for (const fn of [...changeListeners]) { try { fn(changes, "local"); } catch {} }
       });
+      if (listenerId != null && typeof GM_removeValueChangeListener === "function") {
+        cleanups.push(() => { try { GM_removeValueChangeListener(listenerId); } catch {} });
+      }
     } catch {}
   };
   const readValue = (key, fallback) => {
@@ -199,6 +285,65 @@
     return gmFetch(parsed.href, init || {});
   };
 
+
+  // ---- 새 버전 새로고침 없이 적용 ----
+  // 자동 업데이트 확인에서 신규 버전이 높으면 GitHub 원본 muse-tools.user.js를 받아
+  // 문법·버전을 먼저 검사한 뒤 실행한다. 새 코드가 시작하면서 옛 인스턴스의
+  // 화면·타이머·관찰자·리스너를 정리하므로 새로고침 없이 바로 적용된다.
+  // 받기·검사·실행이 실패하면 기존 인스턴스를 그대로 두고, 실행 도중 실패하면
+  // 설치된 원본(GM_info.scriptSource)이 있을 때 그것으로 되돌린다.
+  const HOT_UPDATE_URL = "https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/muse-tools.user.js";
+  let hotApplyingVersion = "";
+  const makeScriptRunner = (code) => new Function(
+    "GM_getValue", "GM_setValue", "GM_deleteValue", "GM_listValues",
+    "GM_addValueChangeListener", "GM_removeValueChangeListener",
+    "GM_xmlhttpRequest", "GM_download", "GM_registerMenuCommand",
+    "GM_unregisterMenuCommand", "GM_info", code);
+  const runScriptCode = (code) => makeScriptRunner(code)(
+    typeof GM_getValue === "function" ? GM_getValue : undefined,
+    typeof GM_setValue === "function" ? GM_setValue : undefined,
+    typeof GM_deleteValue === "function" ? GM_deleteValue : undefined,
+    typeof GM_listValues === "function" ? GM_listValues : undefined,
+    typeof GM_addValueChangeListener === "function" ? GM_addValueChangeListener : undefined,
+    typeof GM_removeValueChangeListener === "function" ? GM_removeValueChangeListener : undefined,
+    typeof GM_xmlhttpRequest === "function" ? GM_xmlhttpRequest : undefined,
+    typeof GM_download === "function" ? GM_download : undefined,
+    typeof GM_registerMenuCommand === "function" ? GM_registerMenuCommand : undefined,
+    typeof GM_unregisterMenuCommand === "function" ? GM_unregisterMenuCommand : undefined,
+    typeof GM_info !== "undefined" ? GM_info : undefined);
+  const hotApply = async () => {
+    if (hotApplyingVersion || tornDown) return false;
+    try {
+      const res = await gmFetch(`${HOT_UPDATE_URL}?check=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) return false;
+      const code = await res.text();
+      const version = (code.match(/\/\/ @version\s+(\d+\.\d+\.\d+)/) || [])[1] || "";
+      // 지금 버전보다 높을 때만 적용한다. 같은 버전 재실행은 중복 실행 방지에서 막힌다.
+      if (!version || compareScriptVersions(version, SCRIPT_VERSION) <= 0) return false;
+      if (!code.includes("__museToolsTampermonkey") || !code.includes("뮤즈 도구 설정")) return false;
+      makeScriptRunner(code); // 실행 전에 문법만 검사한다. 실패하면 기존 그대로 둔다.
+      hotApplyingVersion = version;
+      window.__museToolsHotVersion = version;
+      try {
+        runScriptCode(code);
+      } catch {
+        window.__museToolsHotVersion = installedVersion;
+        if (ownSource && ownSource !== code) {
+          window.__museToolsHotForce = true;
+          try { runScriptCode(ownSource); } catch {}
+        }
+        return false;
+      }
+      return window.__museToolsTampermonkey?.version === version;
+    } catch {
+      return false;
+    } finally {
+      hotApplyingVersion = "";
+    }
+  };
+  hotApply.version = SCRIPT_VERSION;
+  window.__museToolsHotApply = hotApply;
+
   // ---- chrome 호환 객체 ----
   const startupListeners = new Set();
   const actionListeners = new Set();
@@ -283,10 +428,13 @@
 
   // 확장 아이콘 클릭 대신 Tampermonkey 메뉴로 설정 화면을 열고 닫는다.
   try {
-    GM_registerMenuCommand("뮤즈 도구 설정", () => {
+    const menuCommandId = GM_registerMenuCommand("뮤즈 도구 설정", () => {
       for (const fn of [...actionListeners]) { try { fn({ id: 1, url: location.href }); } catch {} }
       if (!actionListeners.size) dispatchMessage({ type: "muse-tools-toggle-settings" });
     });
+    if (menuCommandId != null && typeof GM_unregisterMenuCommand === "function") {
+      cleanups.push(() => { try { GM_unregisterMenuCommand(menuCommandId); } catch {} });
+    }
   } catch {}
 
   // 뒷단 시작 알림: 전체 파일이 평가된 뒤 한 번만 (자동 업데이트 첫 확인 등)
@@ -456,8 +604,15 @@ async function checkAutoUpdate() {
     const version = (String(remoteManifest?.version || "").match(/^(\d+\.\d+\.\d+)$/) || [])[1];
     if (!version) return;
     try { await chrome.storage.local.set({ museToolsAutoUpdateLatestVersion: version }); } catch {}
-    if (compareVersions(version, chrome.runtime.getManifest().version) <= 0) return;
-    if (cfg.museToolsAutoUpdateDownloadedVersion === version) return;
+    if (compareVersions(version, chrome.runtime.getManifest().version) <= 0) {
+      // manifest가 같아도 Tampermonkey판만 새 버전일 수 있어 원본을 확인해 적용한다.
+      if (await window.__museToolsHotApply?.()) await recordAutoUpdate(`자동 업데이트 적용: ${window.__museToolsTampermonkey?.version || version}`);
+      return;
+    }
+    if (cfg.museToolsAutoUpdateDownloadedVersion === version) {
+      if (await window.__museToolsHotApply?.()) await recordAutoUpdate(`자동 업데이트 적용: ${version}`);
+      return;
+    }
     const filename = `muse-tools-${version}.zip`;
     // 먼저 기록해 확인이 겹쳐도 같은 버전을 두 번 받지 않는다.
     await chrome.storage.local.set({ museToolsAutoUpdateDownloadedVersion: version });
@@ -468,6 +623,8 @@ async function checkAutoUpdate() {
       await chrome.storage.local.set({ museToolsAutoUpdateDownloadedVersion: "" });
       await recordAutoUpdate(`자동 업데이트 다운로드 실패: ${filename} (${e?.message || e})`);
     }
+    // zip 내려받기와 별개로 새 코드를 새로고침 없이 바로 적용한다.
+    if (await window.__museToolsHotApply?.()) await recordAutoUpdate(`자동 업데이트 적용: ${version}`);
   } catch {
     // manifest 확인 실패가 확장 동작을 막지 않는다. 다음 확인 주기에서 다시 본다.
   } finally {
@@ -511,11 +668,13 @@ async function attemptUsagePost(base, item) {
   } catch { return false; }
 }
 async function sendUsageReport(report) {
-  const cfg = await chrome.storage.local.get({ museToolsUsageSendEnabled: true, museToolsUsageServer: "", museToolsUsagePending: [], museToolsUsageFailLimit: 3, museToolsUsageRetryMinutes: 30, museToolsUsageFailCount: 0, museToolsUsageAutoOff: false, museToolsUsageAutoOffAt: 0, museToolsUsageLastRetryAt: 0 });
+  const cfg = await chrome.storage.local.get({ museToolsUsageSendEnabled: true, museToolsUsageServer: "", museToolsUsagePending: [], museToolsUsageFailLimit: 3, museToolsUsageRetryMinutes: 30, museToolsUsageFailCount: 0, museToolsUsageAutoOff: false, museToolsUsageAutoOffAt: 0, museToolsUsageLastRetryAt: 0, museToolsUsagePinnedRoomId: "" });
   const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
   const failLimit = Math.max(1, Number(cfg.museToolsUsageFailLimit) || 3);
   const retryMs = Math.max(1, Number(cfg.museToolsUsageRetryMinutes) || 30) * 60000;
   let queue = [...(cfg.museToolsUsagePending || []), ...(report ? [report] : [])];
+  // 고정 방이 있으면 그 방 사용량만 보낸다. 다른 방 대기분도 보내지 않는다.
+  if (cfg.museToolsUsagePinnedRoomId) queue = queue.filter((item) => item?.roomId === cfg.museToolsUsagePinnedRoomId);
   let failCount = Number(cfg.museToolsUsageFailCount) || 0;
   if (!cfg.museToolsUsageSendEnabled) {
     if (!cfg.museToolsUsageAutoOff) return;
@@ -931,6 +1090,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   window.addEventListener("muse-tools-usage-done", scan);
   window.addEventListener("focus", scan);
   document.addEventListener("visibilitychange", scan);
+  window.__museToolsRegisterCleanup?.(() => {
+    window.removeEventListener("muse-tools-usage-done", scan);
+    window.removeEventListener("focus", scan);
+    document.removeEventListener("visibilitychange", scan);
+  });
   safeStorageGet({
     museToolsAutoAcceptEnabled: null,
     museToolsApprovalEnabled: true,
@@ -1033,6 +1197,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
   }
   window.addEventListener("muse-tools-file-download-toggle", scan);
+  window.__museToolsRegisterCleanup?.(() => window.removeEventListener("muse-tools-file-download-toggle", scan));
   if (document.body) {
     new MutationObserver(scan).observe(document.body, { childList: true, subtree: true, attributes: true });
   } else {
@@ -1160,7 +1325,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       lastReadAt=Date.now();
       if(value===null){const err=window.__museToolsUsageError||"값 없음";try{safeStorageGet({museToolsApprovalHistory:[]},(c)=>safeStorageSet({museToolsApprovalHistory:[...(c.museToolsApprovalHistory||[]),{at:Date.now(),text:"사용량 불러오기 실패: "+err}].slice(-50)}));}catch{}}
       setCircleText(value!==null?String(Number(value)):previous);
-      if(value!==null){const roomId=(location.pathname.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/i)||[location.pathname])[0];try{safeSendMessage({type:"muse-tools-usage-report",usage:Number(value),readAt:new Date().toISOString(),roomId,resetsAt});}catch{}}
+      if(value!==null){const roomId=(location.pathname.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/i)||[location.pathname])[0];try{safeStorageGet({museToolsUsagePinnedRoomId:""},(cfg)=>{if(cfg?.museToolsUsagePinnedRoomId&&cfg.museToolsUsagePinnedRoomId!==roomId)return;safeSendMessage({type:"muse-tools-usage-report",usage:Number(value),readAt:new Date().toISOString(),roomId,resetsAt});});}catch{}}
       return value;
     }catch(e){window.__museToolsUsageError=(e?.name||"Error")+": "+(e?.message||e);try{safeStorageGet({museToolsApprovalHistory:[]},(c)=>safeStorageSet({museToolsApprovalHistory:[...(c.museToolsApprovalHistory||[]),{at:Date.now(),text:"사용량 불러오기 실패: "+window.__museToolsUsageError}].slice(-50)}));}catch{} return null;
     }finally{reading=false;window.__museToolsUsageReading=false;window.dispatchEvent(new CustomEvent("muse-tools-usage-done"));if(queued){queued=false;setTimeout(()=>readUsage(),500);}}
@@ -1231,6 +1396,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     museToolsNoticeUrl: "",
     museToolsSettingsPanelPos: null,
     museToolsUsageServer: "",
+    museToolsUsagePinnedRoomId: "",
+    museToolsUsagePinnedRoomName: "",
     mainMuseNudgeEnabled: false,
     mainMuseIdleMinutes: 10,
     mainMuseNudgeMessage: "",
@@ -1577,6 +1744,28 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       el("span", "flex:none;white-space:nowrap", "실패"), failLimitInput, el("span", "flex:none;white-space:nowrap", "회"),
       el("span", "flex:none;white-space:nowrap", "재시도"), retryMinutesInput, el("span", "flex:none;white-space:nowrap", "분"));
     usageBox.appendChild(retryRow);
+    // 사용량 전송 아래 한 줄: 방 이름, 실제 방 이름, 사이드 채팅 ID, 실제 ID 앞부분, 고정 버튼
+    const usageRoomId = (location.pathname.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/i) || [location.pathname])[0];
+    const usageRoomName = clean(document.title) || "없음";
+    const pinnedRoomRow = el("div", "display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin:8px 0 0;font-size:12px;color:#bbb");
+    pinnedRoomRow.id = "muse-tools-usage-pinned-room-row";
+    const usageRoomNameField = el("span", "flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#eee", usageRoomName);
+    usageRoomNameField.title = usageRoomName;
+    const usageRoomIdField = el("span", "flex:none;white-space:nowrap;color:#eee", usageRoomId.slice(0, 8));
+    usageRoomIdField.title = usageRoomId;
+    const pinRoomButton = el("button", "flex:none;margin:0;padding:4px 10px;border:1px solid #555;border-radius:6px;background:#333;color:#fff;cursor:pointer", cfg.museToolsUsagePinnedRoomId === usageRoomId ? "고정됨" : "고정");
+    pinRoomButton.type = "button";
+    pinRoomButton.title = "이 방을 사용량 전송 방으로 고정";
+    pinRoomButton.addEventListener("click", async () => {
+      await safeStorageSet({ museToolsUsagePinnedRoomId: usageRoomId, museToolsUsagePinnedRoomName: usageRoomName });
+      pinRoomButton.textContent = "고정됨";
+      say("이 방에서만 사용량을 보냅니다.");
+    });
+    pinnedRoomRow.append(
+      el("span", "flex:none;white-space:nowrap", "방 이름"), usageRoomNameField,
+      el("span", "flex:none;white-space:nowrap", "사이드 채팅 ID"), usageRoomIdField,
+      pinRoomButton);
+    usageBox.appendChild(pinnedRoomRow);
     const permitButton = el("button", "flex:none;margin:0;padding:5px 12px;border:1px solid #89749b;border-radius:6px;background:#4b3a58;color:#fff;cursor:pointer", "허락 받기");
     permitButton.type = "button";
     permitButton.addEventListener("click", async () => {
@@ -1710,7 +1899,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           table.appendChild(headRow);
           for (const [id, row] of entries) {
             const tr = document.createElement("tr");
-            const addr = el("td", "max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 4px;color:#999;cursor:pointer;text-decoration:underline", id);
+            const addr = el("td", "max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 4px;color:#999;cursor:pointer;text-decoration:underline", String(id).slice(0, 8));
             addr.title = id + " (눌러서 삭제)";
             addr.addEventListener("click", () => showUsageDeleteConfirm(id));
             const raw = row?.value ?? row?.usage ?? "";
@@ -1926,11 +2115,9 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     // 자동 업데이트: 최근 기록 아래 구분선 아래에 둔다. 기본 켜짐, 초대 시험 버튼은 맨 아래 그대로.
     bodyBox.appendChild(divider());
     const versionField = (label) => {
-      const input = document.createElement("input");
-      input.type = "text"; input.readOnly = true;
-      input.setAttribute("aria-label", label);
-      input.style.cssText = "width:72px;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee;text-align:center";
-      return input;
+      const span = el("span", "flex:none;white-space:nowrap;color:#eee");
+      span.setAttribute("aria-label", label);
+      return span;
     };
     const currentVersionField = versionField("현재 버전");
     const latestVersionField = versionField("신규 버전");
@@ -1957,13 +2144,12 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         const stored = await safeStorageGet({ museToolsAutoUpdateLastCheckAt: 0, museToolsAutoUpdateLatestVersion: "" });
         if (stored) { last = stored.museToolsAutoUpdateLastCheckAt; latest = stored.museToolsAutoUpdateLatestVersion; }
       } catch {}
-      currentVersionField.value = version || "확인 불가";
+      currentVersionField.textContent = version || "확인 불가";
       // 신규 칸 기본값은 현재 버전이다. 확인한 신규 버전이 있을 때만 그 값을 보인다.
-      latestVersionField.value = latest || version || "확인 불가";
+      latestVersionField.textContent = latest || version || "확인 불가";
       // 신규 버전이 현재보다 높을 때만 색으로 구분한다.
       const newer = Boolean(version && latest && compareVersionText(latest, version) > 0);
       latestVersionField.style.color = newer ? "#ffd166" : "#eee";
-      latestVersionField.style.borderColor = newer ? "#ffd166" : "#555";
       latestVersionField.style.fontWeight = newer ? "700" : "";
       autoUpdateCheckField.textContent = `확인 ${formatCheckTime(last)}`;
     };
@@ -2005,9 +2191,11 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
   safeOnMessage((message) => {
     if (message?.type === "muse-tools-toggle-settings") openPanel();
   });
-  document.addEventListener("keydown", (event) => {
+  const onSettingsKeydown = (event) => {
     if (event.key === "Escape" && panel) closePanel();
-  });
+  };
+  document.addEventListener("keydown", onSettingsKeydown);
+  window.__museToolsRegisterCleanup?.(() => document.removeEventListener("keydown", onSettingsKeydown));
 
   placeIcons();
   let placeTimer = null;

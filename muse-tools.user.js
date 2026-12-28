@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.16
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.16 확장 프로그램 Tampermonkey판)
+// @version      1.130.17
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.17 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -27,7 +27,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.16 Tampermonkey판
+ * muse-tools 1.130.17 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -62,7 +62,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.16";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.17";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1733,8 +1733,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       el("span", "flex:none;white-space:nowrap", "실패"), failLimitInput, el("span", "flex:none;white-space:nowrap", "회"),
       el("span", "flex:none;white-space:nowrap", "재시도"), retryMinutesInput, el("span", "flex:none;white-space:nowrap", "분"));
     usageBox.appendChild(retryRow);
-    // 사용량 전송 아래 한 줄: 왼쪽부터 붙여 방 이름, 실제 방 이름,
-    // 사이드 채팅 ID, 실제 ID 앞부분, 고정 버튼 순서로 표시한다.
+    // 사용량 전송 아래 한 줄: 왼쪽부터 방 이름 실제 방 이름 · 사이드 채팅 ID
+    // 실제 ID 앞부분 · 고정 버튼 · 이름표 저장 성공 문구 순서로 표시한다.
     // 방 이름은 상단 hatch-chat-switcher-trigger 버튼에서 그 순간 값으로 가져온다.
     const usageRoomSnapshot = () => {
       const id = (location.pathname.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/i) || [location.pathname])[0];
@@ -1767,6 +1767,9 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     const pinRoomButton = el("button", "flex:none;margin:0;padding:4px 10px;border:1px solid #555;border-radius:6px;background:#333;color:#fff;cursor:pointer", "고정");
     pinRoomButton.type = "button";
     pinRoomButton.title = "이 방을 사용량 전송 방으로 고정";
+    // 고정 줄 끝 이름표 저장 성공 문구: 저장에 성공했을 때만 가운데점과 함께 줄 끝에 붙인다.
+    const pinLabelSavedField = el("span", "flex:none;white-space:nowrap;color:#9fd89f", "");
+    const pinButtonSeparator = el("span", "flex:none;white-space:nowrap", "·");
     // 설정 열기·방 이동·고정 버튼 모두 그 순간의 실시간 값으로 다시 읽는다.
     const refreshPinnedRoomRow = () => {
       const snapshot = usageRoomSnapshot();
@@ -1780,6 +1783,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           const pinned = stored?.museToolsUsagePinnedRoomId === snapshot.id;
           pinRoomButton.textContent = pinned ? "고정됨" : "고정";
           pinRoomButton.style.display = pinned ? "none" : "";
+          pinButtonSeparator.style.display = pinned ? "none" : "";
         }
       });
       return snapshot;
@@ -1810,7 +1814,10 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         }
         if (movedLabel && !names[snapshot.id]) names[snapshot.id] = movedLabel;
         if (movedLabel) {
-          try { await safeSendMessage({ type: "muse-tools-usage-names-post", bases: [namesBase || usageBases()[0]], names }); } catch {}
+          try {
+            const namesRes = await safeSendMessage({ type: "muse-tools-usage-names-post", bases: [namesBase || usageBases()[0]], names });
+            if (namesRes?.ok) pinLabelSavedField.textContent = "· 이름표를 저장했습니다.";
+          } catch {}
         }
         try {
           const res = await safeSendMessage({ type: "muse-tools-usage-delete-post", bases: [namesBase || usageBases()[0]], id: prevId });
@@ -1821,6 +1828,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         museToolsUsagePinnedRoomName: snapshot.name === "없음" ? "" : snapshot.name });
       pinRoomButton.textContent = "고정됨";
       pinRoomButton.style.display = "none";
+      pinButtonSeparator.style.display = "none";
       say("이 방에서만 사용량을 보냅니다.");
       // 새 ID 고정 뒤에는 바로 사용량을 읽어 보내고 표를 새로고침한다.
       try { await window.__museToolsUsage?.read?.(true); } catch {}
@@ -1828,8 +1836,9 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     });
     pinnedRoomRow.append(
       el("span", "flex:none;white-space:nowrap", "방 이름"), usageRoomNameField,
+      el("span", "flex:none;white-space:nowrap", "·"),
       el("span", "flex:none;white-space:nowrap", "사이드 채팅 ID"), usageRoomIdField,
-      pinRoomButton);
+      pinButtonSeparator, pinRoomButton, pinLabelSavedField);
     usageBox.appendChild(pinnedRoomRow);
     refreshPinnedRoomRow();
     const permitButton = el("button", "flex:none;margin:0;padding:5px 12px;border:1px solid #89749b;border-radius:6px;background:#4b3a58;color:#fff;cursor:pointer", "허락 받기");
@@ -1990,6 +1999,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
               try {
                 const res = await safeSendMessage({ type: "muse-tools-usage-names-post", bases: [namesBase || usageBases()[0]], names });
                 if (res?.ok) input.dataset.savedValue = input.value.trim();
+                pinLabelSavedField.textContent = res?.ok ? "· 이름표를 저장했습니다." : "";
                 say(res?.ok ? "이름표를 저장했습니다." : `이름표 저장에 실패했습니다. 이유: ${res?.reason || "연결 실패"}${res?.detail ? " (" + res.detail + ")" : ""}`);
               } catch { say("이름표 저장에 실패했습니다."); }
             });
@@ -2236,9 +2246,13 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       safeStorageSet({ museToolsAutoUpdateCheckMinutes: v });
       safeSendMessage({ type: "muse-tools-auto-update-reschedule" });
     });
+    // 자동 업데이트 한 줄: 주기 입력칸 분 · 현재 실제 버전 · 신규 실제 버전 · 확인 실제 시각
     autoUpdatePeriodRow.append(el("span", "flex:none;white-space:nowrap", "주기"), autoUpdatePeriodInput, el("span", "flex:none;white-space:nowrap", "분"),
+      el("span", "flex:none;white-space:nowrap", "·"),
       el("span", "flex:none;white-space:nowrap", "현재"), currentVersionField,
-      el("span", "flex:none;white-space:nowrap", "신규"), latestVersionField, autoUpdateCheckField);
+      el("span", "flex:none;white-space:nowrap", "·"),
+      el("span", "flex:none;white-space:nowrap", "신규"), latestVersionField,
+      el("span", "flex:none;white-space:nowrap", "·"), autoUpdateCheckField);
     bodyBox.append(autoUpdatePeriodRow, status);
     refreshAutoUpdateInfo();
     refreshPinnedRoomRow();

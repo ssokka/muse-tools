@@ -1,0 +1,2782 @@
+// ==UserScript==
+// @name         뮤즈 작업 도우미
+// @namespace    https://github.com/ssokka/muse-tools
+// @version      1.130.7
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.7 확장 프로그램 Tampermonkey판)
+// @author       ssokka
+// @match        https://muse.ai/*
+// @run-at       document-idle
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_deleteValue
+// @grant        GM_listValues
+// @grant        GM_addValueChangeListener
+// @grant        GM_xmlhttpRequest
+// @grant        GM_download
+// @grant        GM_registerMenuCommand
+// @grant        GM_info
+// @connect      muse.ai
+// @connect      raw.githubusercontent.com
+// @connect      github.com
+// @connect      codeload.github.com
+// @connect      100.90.0.1
+// @connect      center
+// @connect      *
+// @updateURL    https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/muse-tools.user.js
+// @downloadURL  https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/muse-tools.user.js
+// ==/UserScript==
+
+/*
+ * muse-tools 1.130.7 Tampermonkey판
+ *
+ * 확장 프로그램 파일(background.js, muse-approvals.js, muse-files.js,
+ * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
+ * 그 아래 chrome.* 호출만 Tampermonkey 기능으로 바꿔 주는 호환 층을 둔다.
+ * 기능·화면 코드는 확장본 원문 그대로이며, 확장 프로그램 자체는 건드리지 않는다.
+ *
+ * 대응표:
+ * - chrome.storage.local        -> GM_getValue/GM_setValue (+ GM_addValueChangeListener로 다른 탭 변경 알림)
+ * - chrome.runtime.sendMessage  -> 같은 페이지 안 뒷단 리스너로 직접 전달 (응답 콜백·Promise 모두 지원)
+ * - chrome.alarms               -> setInterval (깨우기 1분, 자동 업데이트 확인 주기 등)
+ * - chrome.tabs                 -> 지금 탭 하나 (조회·메시지·새로고침)
+ * - chrome.scripting            -> 페이지에서 함수 직접 실행
+ * - chrome.downloads            -> GM_download (크롬 기본 다운로드 폴더)
+ * - chrome.permissions          -> GM_xmlhttpRequest의 @connect 허락으로 대체 (항상 허용으로 응답)
+ * - chrome.action 클릭          -> Tampermonkey 메뉴 "뮤즈 도구 설정" (톱니바퀴 버튼은 화면에 그대로 있음)
+ * - 뒷단 fetch(사용량 서버·공지·자동 업데이트 확인 등 다른 주소)
+ *                               -> GM_xmlhttpRequest (https 페이지에서 http 서버 호출 가능)
+ * - 같은 주소(muse.ai) fetch  -> 브라우저 기본 fetch 그대로 (쿠키 포함 사용량 읽기 유지)
+ * - 자동 업데이트               -> Tampermonkey @updateURL/@downloadURL (GitHub 원본 주소)
+ *                                  + 확장본의 토글·주기·현재/신규/확인 표시와 zip 내려받기도 그대로 유지
+ */
+(() => {
+  "use strict";
+  if (window.__museToolsTampermonkey) return;
+  window.__museToolsTampermonkey = true;
+
+  const SCRIPT_VERSION = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.7";
+  const nativeFetch = window.fetch.bind(window);
+
+  // ---- 저장소 (chrome.storage.local) ----
+  const changeListeners = new Set();
+  const watchedKeys = new Set();
+  const watchKey = (key) => {
+    if (watchedKeys.has(key) || typeof GM_addValueChangeListener !== "function") return;
+    watchedKeys.add(key);
+    try {
+      GM_addValueChangeListener(key, (name, oldValue, newValue, remote) => {
+        if (!remote) return; // 같은 탭 변경은 set에서 직접 알린다
+        const changes = { [name]: { oldValue, newValue } };
+        for (const fn of [...changeListeners]) { try { fn(changes, "local"); } catch {} }
+      });
+    } catch {}
+  };
+  const readValue = (key, fallback) => {
+    watchKey(key);
+    try {
+      const value = GM_getValue(key, undefined);
+      return value === undefined ? fallback : value;
+    } catch { return fallback; }
+  };
+  const storageGet = (keys, callback) => {
+    let result = {};
+    if (keys == null) {
+      try { for (const key of GM_listValues()) result[key] = readValue(key, undefined); } catch {}
+    } else if (typeof keys === "string") {
+      result[keys] = readValue(keys, undefined);
+    } else if (Array.isArray(keys)) {
+      for (const key of keys) result[key] = readValue(key, undefined);
+    } else {
+      for (const [key, fallback] of Object.entries(keys)) result[key] = readValue(key, fallback);
+    }
+    if (typeof callback === "function") { queueMicrotask(() => callback(result)); return undefined; }
+    return Promise.resolve(result);
+  };
+  const storageSet = (items, callback) => {
+    const changes = {};
+    for (const [key, newValue] of Object.entries(items || {})) {
+      const oldValue = readValue(key, undefined);
+      try { GM_setValue(key, newValue); } catch {}
+      if (JSON.stringify(oldValue) !== JSON.stringify(newValue)) changes[key] = { oldValue, newValue };
+    }
+    if (Object.keys(changes).length) {
+      queueMicrotask(() => { for (const fn of [...changeListeners]) { try { fn(changes, "local"); } catch {} } });
+    }
+    if (typeof callback === "function") { queueMicrotask(() => callback()); return undefined; }
+    return Promise.resolve();
+  };
+  const storageRemove = (keys, callback) => {
+    const list = Array.isArray(keys) ? keys : [keys];
+    const changes = {};
+    for (const key of list) {
+      const oldValue = readValue(key, undefined);
+      try { GM_deleteValue(key); } catch {}
+      if (oldValue !== undefined) changes[key] = { oldValue, newValue: undefined };
+    }
+    if (Object.keys(changes).length) {
+      queueMicrotask(() => { for (const fn of [...changeListeners]) { try { fn(changes, "local"); } catch {} } });
+    }
+    if (typeof callback === "function") { queueMicrotask(() => callback()); return undefined; }
+    return Promise.resolve();
+  };
+
+  // ---- 메시지 (chrome.runtime.sendMessage / chrome.tabs.sendMessage) ----
+  const messageListeners = new Set();
+  const dispatchMessage = (message, callback) => {
+    let responded = false;
+    let asyncExpected = false;
+    let resolvePromise;
+    const promise = new Promise((resolve) => { resolvePromise = resolve; });
+    const sendResponse = (response) => {
+      if (responded) return;
+      responded = true;
+      if (typeof callback === "function") callback(response);
+      resolvePromise(response);
+    };
+    const sender = { tab: { id: 1, url: location.href }, url: location.href };
+    for (const fn of [...messageListeners]) {
+      try {
+        if (fn(message, sender, sendResponse) === true) asyncExpected = true;
+      } catch {}
+      if (responded) break;
+    }
+    if (!responded && !asyncExpected) {
+      queueMicrotask(() => {
+        if (responded) return;
+        responded = true;
+        if (typeof callback === "function") {
+          chrome.runtime.lastError = { message: "응답하는 리스너가 없습니다." };
+          try { callback(undefined); } finally { chrome.runtime.lastError = undefined; }
+        }
+        resolvePromise(undefined);
+      });
+    }
+    return typeof callback === "function" ? undefined : promise;
+  };
+
+  // ---- 알람 (chrome.alarms) ----
+  const alarms = new Map();
+  const alarmListeners = new Set();
+
+  // ---- fetch: 다른 주소는 GM_xmlhttpRequest로 (혼합 콘텐츠·CORS 회피) ----
+  const gmFetch = (url, init = {}) => new Promise((resolve, reject) => {
+    if (init.signal?.aborted) { reject(new DOMException("Aborted", "AbortError")); return; }
+    let request;
+    const onAbort = () => { try { request?.abort(); } catch {} reject(new DOMException("Aborted", "AbortError")); };
+    if (init.signal) init.signal.addEventListener("abort", onAbort, { once: true });
+    const done = (fn, value) => {
+      if (init.signal) init.signal.removeEventListener("abort", onAbort);
+      fn(value);
+    };
+    try {
+      request = GM_xmlhttpRequest({
+        method: init.method || "GET",
+        url,
+        headers: init.headers || {},
+        data: init.body,
+        responseType: "text",
+        anonymous: false,
+        onload: (res) => done(resolve, {
+          ok: res.status >= 200 && res.status < 300,
+          status: res.status,
+          statusText: res.statusText || "",
+          url: res.finalUrl || url,
+          text: async () => res.responseText || "",
+          json: async () => JSON.parse(res.responseText || "null")
+        }),
+        onerror: (res) => done(reject, new Error(res?.error || "네트워크 오류")),
+        ontimeout: () => done(reject, new Error("시간 초과"))
+      });
+    } catch (e) { done(reject, e); }
+  });
+  const fetch = (input, init) => {
+    const url = typeof input === "string" ? input : input?.url || "";
+    let parsed = null;
+    try { parsed = new URL(url, location.href); } catch {}
+    if (!parsed || parsed.origin === location.origin || /^(data|blob):/.test(parsed.protocol)) {
+      return nativeFetch(input, init);
+    }
+    return gmFetch(parsed.href, init || {});
+  };
+
+  // ---- chrome 호환 객체 ----
+  const startupListeners = new Set();
+  const actionListeners = new Set();
+  const chrome = {
+    storage: {
+      local: { get: storageGet, set: storageSet, remove: storageRemove },
+      onChanged: {
+        addListener: (fn) => changeListeners.add(fn),
+        removeListener: (fn) => changeListeners.delete(fn)
+      }
+    },
+    runtime: {
+      id: "muse-tools-tampermonkey",
+      lastError: undefined,
+      getManifest: () => ({ version: SCRIPT_VERSION, name: "뮤즈 작업 도우미" }),
+      // 확장 폴더 manifest 대신 지금 버전 manifest를 돌려줘 공유 폴더 버전 검사가
+      // Tampermonkey 자동 업데이트와 겹쳐 페이지를 반복 새로고침하지 않게 한다.
+      getURL: (path) => path === "manifest.json"
+        ? "data:application/json," + encodeURIComponent(JSON.stringify({ version: SCRIPT_VERSION }))
+        : path,
+      reload: () => {},
+      sendMessage: (message, callback) => dispatchMessage(message, callback),
+      onMessage: {
+        addListener: (fn) => messageListeners.add(fn),
+        removeListener: (fn) => messageListeners.delete(fn)
+      },
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: (fn) => startupListeners.add(fn) }
+    },
+    alarms: {
+      get: async (name) => {
+        const alarm = alarms.get(name);
+        return alarm ? { name, periodInMinutes: alarm.periodInMinutes } : undefined;
+      },
+      create: async (name, info = {}) => {
+        const period = Math.max(1 / 60, Number(info.periodInMinutes) || 1);
+        const old = alarms.get(name);
+        if (old) clearInterval(old.timer);
+        const timer = setInterval(() => {
+          for (const fn of [...alarmListeners]) { try { fn({ name }); } catch {} }
+        }, period * 60000);
+        alarms.set(name, { periodInMinutes: period, timer });
+      },
+      clear: async (name) => {
+        const alarm = alarms.get(name);
+        if (alarm) { clearInterval(alarm.timer); alarms.delete(name); }
+        return Boolean(alarm);
+      },
+      onAlarm: { addListener: (fn) => alarmListeners.add(fn) }
+    },
+    tabs: {
+      query: async () => [{ id: 1, url: location.href, active: true }],
+      sendMessage: (tabId, message, callback) => dispatchMessage(message, callback),
+      reload: async () => { location.reload(); },
+      onUpdated: { addListener: () => {} }
+    },
+    scripting: {
+      executeScript: async ({ func, args = [] } = {}) => [{ result: func ? func(...args) : undefined }]
+    },
+    downloads: {
+      download: ({ url, filename }) => new Promise((resolve, reject) => {
+        try {
+          GM_download({
+            url,
+            name: filename,
+            saveAs: false,
+            onload: () => resolve(1),
+            onerror: (res) => reject(new Error(res?.error || "다운로드 실패")),
+            ontimeout: () => reject(new Error("다운로드 시간 초과"))
+          });
+        } catch (e) { reject(e); }
+      })
+    },
+    permissions: {
+      contains: async () => true,
+      request: async () => true
+    },
+    action: {
+      onClicked: { addListener: (fn) => actionListeners.add(fn) }
+    }
+  };
+
+  // 확장 아이콘 클릭 대신 Tampermonkey 메뉴로 설정 화면을 열고 닫는다.
+  try {
+    GM_registerMenuCommand("뮤즈 도구 설정", () => {
+      for (const fn of [...actionListeners]) { try { fn({ id: 1, url: location.href }); } catch {} }
+      if (!actionListeners.size) dispatchMessage({ type: "muse-tools-toggle-settings" });
+    });
+  } catch {}
+
+  // 뒷단 시작 알림: 전체 파일이 평가된 뒤 한 번만 (자동 업데이트 첫 확인 등)
+  setTimeout(() => {
+    for (const fn of [...startupListeners]) { try { fn(); } catch {} }
+  }, 0);
+
+  // ===== 확장본 원문: background.js =====
+  {
+const SHARED_FOLDER_CHECK = "muse-tools-shared-folder-version-check";
+const WAKE_CHECK = "muse-tools-wake-check";
+const AUTO_UPDATE_CHECK = "muse-tools-auto-update-check";
+const AUTO_UPDATE_PERIOD_MINUTES = 15; // 확인 주기 기본값 15분, 설정에서 바꾼다
+const AUTO_UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/manifest.json";
+const AUTO_UPDATE_ARCHIVE_URL = "https://github.com/ssokka/muse-tools/archive/refs/heads/main.zip";
+
+async function ensureWakeCheck() {
+  const alarm = await chrome.alarms.get(WAKE_CHECK);
+  if (!alarm) await chrome.alarms.create(WAKE_CHECK, { periodInMinutes: 1 });
+}
+
+async function signalWakeCheck() {
+  try {
+    const tabs = await chrome.tabs.query({ url: "https://muse.ai/*" });
+    for (const tab of tabs) chrome.tabs.sendMessage(tab.id, { type: "muse-tools-wake-check" }).catch(() => {});
+  } catch {}
+}
+
+async function ensureSharedFolderCheck() {
+  const alarm = await chrome.alarms.get(SHARED_FOLDER_CHECK);
+  if (!alarm) await chrome.alarms.create(SHARED_FOLDER_CHECK, { periodInMinutes: 1 });
+}
+
+async function checkSharedFolderVersion() {
+  try {
+    const url = `${chrome.runtime.getURL("manifest.json")}?check=${Date.now()}`;
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) return;
+    const diskManifest = await response.json();
+    const loadedVersion = chrome.runtime.getManifest().version;
+    if (diskManifest.version && diskManifest.version !== loadedVersion) {
+      // 새 뒷단이 버전 변경을 알아채 뮤즈 페이지를 새로고침할 수 있게 옛 버전을 남긴다.
+      try { await chrome.storage.local.set({ museToolsLoadedVersion: loadedVersion }); } catch {}
+      chrome.runtime.reload();
+    }
+  } catch {
+    // A temporary read failure should not interrupt the extension.
+  }
+}
+
+// 확장 버전이 바뀌면 열려 있는 뮤즈 페이지를 자동으로 새로고침한다.
+// 옛 내용 스크립트는 확장 교체 뒤 끊기므로 뒷단이 탭을 직접 새로고침한다.
+let versionRefreshRunning = false;
+async function refreshMusePagesOnVersionChange(details) {
+  if (versionRefreshRunning) return;
+  versionRefreshRunning = true;
+  try {
+    const currentVersion = chrome.runtime.getManifest().version;
+    const stored = await chrome.storage.local.get({ museToolsLoadedVersion: "", museToolsVersionRefreshFor: "" });
+    // 이 기록이 없던 옛 버전에서 올라온 경우 설치 알림의 이전 버전을 쓴다.
+    const previousVersion = details?.previousVersion || stored.museToolsLoadedVersion || "";
+    if (previousVersion === currentVersion) {
+      await chrome.storage.local.set({ museToolsLoadedVersion: currentVersion });
+      return;
+    }
+    // 이전 버전 기록이 없어도(기록 기능이 없던 옛 버전에서 교체 등) 새로고침한다.
+    // 같은 버전으로 다시 깨어나도 refreshKey 기록으로 중복 새로고침하지 않는다.
+    const refreshKey = `${previousVersion || "none"}->${currentVersion}`;
+    if (stored.museToolsVersionRefreshFor === refreshKey) {
+      await chrome.storage.local.set({ museToolsLoadedVersion: currentVersion });
+      return;
+    }
+    // 먼저 기록해 뒷단이 다시 깨어나도 같은 버전으로 또 새로고침하지 않는다.
+    await chrome.storage.local.set({ museToolsLoadedVersion: currentVersion, museToolsVersionRefreshFor: refreshKey });
+    const tabs = await chrome.tabs.query({ url: "https://muse.ai/*" });
+    for (const tab of tabs) {
+      if (tab?.id) { try { await chrome.tabs.reload(tab.id); } catch {} }
+    }
+  } catch {
+    // 새로고침 실패가 확장 동작을 막지 않는다.
+  } finally {
+    versionRefreshRunning = false;
+  }
+}
+
+
+// 비활성 창에서도 검토 버튼이 나타나게, 페이지 쪽에서 활성 상태로 보이게 한다.
+// document.hidden·visibilityState·hasFocus를 활성 값으로 고정하고
+// 창 blur가 페이지에 닿지 않게 막은 뒤 focus·visibilitychange를 알린다.
+function keepPageActiveInMainWorld() {
+  try {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+    document.hasFocus = () => true;
+    if (!window.__museToolsKeepActive) {
+      window.__museToolsKeepActive = true;
+      window.addEventListener("blur", (event) => {
+        if (event.target === window) event.stopImmediatePropagation();
+      }, true);
+    }
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  } catch {}
+}
+async function keepMuseTabActive(tabId) {
+  if (!tabId) return;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      func: keepPageActiveInMainWorld
+    });
+  } catch {}
+}
+async function keepMuseTabsActive() {
+  try {
+    const tabs = await chrome.tabs.query({ url: "https://muse.ai/*" });
+    for (const tab of tabs) await keepMuseTabActive(tab.id);
+  } catch {}
+}
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (message?.type === "muse-tools-keep-page-active") keepMuseTabActive(sender?.tab?.id);
+});
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.status === "complete" && /^https:\/\/muse\.ai\//.test(tab?.url || "")) keepMuseTabActive(tabId);
+});
+
+
+// 자동 업데이트: 기본 켜짐. 토글이 켜진 경우에만 확인 주기(기본 15분)마다
+// ssokka/muse-tools 저장소 manifest.json 원본을 확인하고, 지금 버전보다 최신 버전이 높으면
+// 저장소 main 압축 파일을 같은 버전 한 번만 내려받는다.
+async function ensureAutoUpdateCheck() {
+  try {
+    const cfg = await chrome.storage.local.get({ museToolsAutoUpdateCheckMinutes: AUTO_UPDATE_PERIOD_MINUTES });
+    const period = Math.min(1440, Math.max(1, Number(cfg.museToolsAutoUpdateCheckMinutes) || AUTO_UPDATE_PERIOD_MINUTES));
+    const alarm = await chrome.alarms.get(AUTO_UPDATE_CHECK);
+    if (!alarm || alarm.periodInMinutes !== period) {
+      await chrome.alarms.create(AUTO_UPDATE_CHECK, { periodInMinutes: period });
+    }
+  } catch {}
+}
+function compareVersions(a, b) {
+  const pa = String(a || "").split(".").map((n) => Number(n) || 0);
+  const pb = String(b || "").split(".").map((n) => Number(n) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
+async function recordAutoUpdate(text) {
+  try {
+    const cfg = await chrome.storage.local.get({ museToolsApprovalHistory: [] });
+    await chrome.storage.local.set({ museToolsApprovalHistory: [...(cfg.museToolsApprovalHistory || []), { at: Date.now(), text }].slice(-50) });
+  } catch {}
+}
+let autoUpdateRunning = false;
+async function checkAutoUpdate() {
+  if (autoUpdateRunning) return;
+  autoUpdateRunning = true;
+  try {
+    const cfg = await chrome.storage.local.get({ museToolsAutoUpdateEnabled: true, museToolsAutoUpdateDownloadedVersion: "" });
+    if (!cfg.museToolsAutoUpdateEnabled) return;
+    try { await chrome.storage.local.set({ museToolsAutoUpdateLastCheckAt: Date.now() }); } catch {}
+    const res = await fetch(AUTO_UPDATE_MANIFEST_URL, { cache: "no-store" });
+    if (!res.ok) return;
+    const remoteManifest = await res.json();
+    const version = (String(remoteManifest?.version || "").match(/^(\d+\.\d+\.\d+)$/) || [])[1];
+    if (!version) return;
+    try { await chrome.storage.local.set({ museToolsAutoUpdateLatestVersion: version }); } catch {}
+    if (compareVersions(version, chrome.runtime.getManifest().version) <= 0) return;
+    if (cfg.museToolsAutoUpdateDownloadedVersion === version) return;
+    const filename = `muse-tools-${version}.zip`;
+    // 먼저 기록해 확인이 겹쳐도 같은 버전을 두 번 받지 않는다.
+    await chrome.storage.local.set({ museToolsAutoUpdateDownloadedVersion: version });
+    try {
+      await chrome.downloads.download({ url: AUTO_UPDATE_ARCHIVE_URL, filename, saveAs: false, conflictAction: "uniquify" });
+      await recordAutoUpdate(`자동 업데이트 다운로드: ${filename}`);
+    } catch (e) {
+      await chrome.storage.local.set({ museToolsAutoUpdateDownloadedVersion: "" });
+      await recordAutoUpdate(`자동 업데이트 다운로드 실패: ${filename} (${e?.message || e})`);
+    }
+  } catch {
+    // manifest 확인 실패가 확장 동작을 막지 않는다. 다음 확인 주기에서 다시 본다.
+  } finally {
+    autoUpdateRunning = false;
+  }
+}
+chrome.runtime.onMessage.addListener((message) => {
+  if (message?.type === "muse-tools-auto-update-check") { ensureAutoUpdateCheck(); checkAutoUpdate(); }
+  if (message?.type === "muse-tools-auto-update-reschedule") { ensureAutoUpdateCheck(); }
+});
+
+chrome.runtime.onInstalled.addListener((details) => {
+  keepMuseTabsActive();
+  ensureSharedFolderCheck();
+  ensureWakeCheck();
+  ensureAutoUpdateCheck();
+  checkAutoUpdate();
+  refreshMusePagesOnVersionChange(details);
+  checkSharedFolderVersion();
+});
+
+chrome.runtime.onStartup.addListener(() => { keepMuseTabsActive(); ensureSharedFolderCheck(); ensureWakeCheck(); ensureAutoUpdateCheck(); checkAutoUpdate(); refreshMusePagesOnVersionChange(); });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === SHARED_FOLDER_CHECK) checkSharedFolderVersion();
+  if (alarm.name === WAKE_CHECK) { signalWakeCheck(); retryAutoOffUsage().catch(() => {}); }
+  if (alarm.name === AUTO_UPDATE_CHECK) checkAutoUpdate();
+});
+keepMuseTabsActive();
+ensureSharedFolderCheck();
+ensureWakeCheck();
+ensureAutoUpdateCheck();
+refreshMusePagesOnVersionChange();
+
+const DEFAULT_USAGE_SERVER = "http://100.90.0.1:18090";
+// 예전에 저장된 center 주소는 기본 IP 주소로 바꿔 표·전송에 쓴다.
+const normalizeUsageServer = (v) => { const s = String(v || "").trim().replace(/\/$/, ""); return s === "http://center:18090" ? DEFAULT_USAGE_SERVER : s; };
+async function attemptUsagePost(base, item) {
+  try {
+    const res = await fetch(base + "/usage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: item.roomId || "", value: item.usage, at: item.readAt, resetsAt: item.resetsAt || null }) });
+    return res.ok;
+  } catch { return false; }
+}
+async function sendUsageReport(report) {
+  const cfg = await chrome.storage.local.get({ museToolsUsageSendEnabled: true, museToolsUsageServer: "", museToolsUsagePending: [], museToolsUsageFailLimit: 3, museToolsUsageRetryMinutes: 30, museToolsUsageFailCount: 0, museToolsUsageAutoOff: false, museToolsUsageAutoOffAt: 0, museToolsUsageLastRetryAt: 0 });
+  const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
+  const failLimit = Math.max(1, Number(cfg.museToolsUsageFailLimit) || 3);
+  const retryMs = Math.max(1, Number(cfg.museToolsUsageRetryMinutes) || 30) * 60000;
+  let queue = [...(cfg.museToolsUsagePending || []), ...(report ? [report] : [])];
+  let failCount = Number(cfg.museToolsUsageFailCount) || 0;
+  if (!cfg.museToolsUsageSendEnabled) {
+    if (!cfg.museToolsUsageAutoOff) return;
+    const last = Math.max(Number(cfg.museToolsUsageAutoOffAt) || 0, Number(cfg.museToolsUsageLastRetryAt) || 0);
+    if (Date.now() - last < retryMs) {
+      await chrome.storage.local.set({ museToolsUsagePending: queue.slice(-20) });
+      return;
+    }
+    if (!queue.length) return;
+    const ok = await attemptUsagePost(base, queue[0]);
+    if (!ok) {
+      await chrome.storage.local.set({ museToolsUsagePending: queue.slice(-20), museToolsUsageLastRetryAt: Date.now(), museToolsUsageSendEnabled: false, museToolsUsageAutoOff: true });
+      return;
+    }
+    queue = queue.slice(1);
+    failCount = 0;
+    await chrome.storage.local.set({ museToolsUsageSendEnabled: true, museToolsUsageAutoOff: false, museToolsUsageFailCount: 0 });
+  }
+  const remaining = [];
+  let autoOff = false;
+  for (let i = 0; i < queue.length; i += 1) {
+    const ok = await attemptUsagePost(base, queue[i]);
+    if (ok) { failCount = 0; continue; }
+    failCount += 1;
+    remaining.push(queue[i]);
+    if (failCount >= failLimit) {
+      remaining.push(...queue.slice(i + 1));
+      autoOff = true;
+      break;
+    }
+  }
+  await chrome.storage.local.set({
+    museToolsUsagePending: remaining.slice(-20),
+    museToolsUsageFailCount: failCount,
+    ...(autoOff ? { museToolsUsageSendEnabled: false, museToolsUsageAutoOff: true, museToolsUsageAutoOffAt: Date.now() } : {})
+  });
+}
+async function retryAutoOffUsage() {
+  const cfg = await chrome.storage.local.get({ museToolsUsageSendEnabled: true, museToolsUsageServer: "", museToolsUsagePending: [], museToolsUsageRetryMinutes: 30, museToolsUsageAutoOff: false, museToolsUsageAutoOffAt: 0, museToolsUsageLastRetryAt: 0 });
+  if (cfg.museToolsUsageSendEnabled || !cfg.museToolsUsageAutoOff) return;
+  const retryMs = Math.max(1, Number(cfg.museToolsUsageRetryMinutes) || 30) * 60000;
+  const last = Math.max(Number(cfg.museToolsUsageAutoOffAt) || 0, Number(cfg.museToolsUsageLastRetryAt) || 0);
+  if (Date.now() - last < retryMs) return;
+  if ((cfg.museToolsUsagePending || []).length) { await sendUsageReport(null); return; }
+  const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
+  let ok = false;
+  try { const r = await fetch(base + "/usage", { method: "GET" }); ok = r.ok; } catch {}
+  if (ok) await chrome.storage.local.set({ museToolsUsageSendEnabled: true, museToolsUsageAutoOff: false, museToolsUsageFailCount: 0 });
+  else await chrome.storage.local.set({ museToolsUsageLastRetryAt: Date.now() });
+}
+chrome.runtime.onMessage.addListener((message) => {
+  if (message?.type === "muse-tools-usage-report") sendUsageReport({ usage: message.usage, readAt: message.readAt, roomId: message.roomId, resetsAt: message.resetsAt });
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== "muse-tools-usage-server-check") return false;
+  (async () => {
+    const cfg = await chrome.storage.local.get({ museToolsUsageSendEnabled: true, museToolsUsageServer: "" });
+    if (!cfg.museToolsUsageSendEnabled) { sendResponse({ ok: false }); return; }
+    const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
+    try { const r = await fetch(base + "/usage", { method: "GET" }); sendResponse({ ok: r.ok }); } catch { sendResponse({ ok: false }); }
+  })();
+  return true;
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!["muse-tools-usage-names-get", "muse-tools-usage-names-post", "muse-tools-usage-delete-post"].includes(message?.type)) return false;
+  (async () => {
+    const bases = (Array.isArray(message.bases) && message.bases.length ? message.bases : [DEFAULT_USAGE_SERVER])
+      .map((b) => normalizeUsageServer(b));
+    let failReason = "connection";
+    let failDetail = "";
+    for (const base of bases) {
+      try {
+        // 허락이 없으면 연결 실패와 구분해 이유를 남긴다.
+        let permitted = true;
+        try { permitted = await chrome.permissions.contains({ origins: [new URL(base).origin + "/*"] }); } catch (e) { permitted = false; failDetail = e?.message || String(e); }
+        if (!permitted) { failReason = "permission"; failDetail = failDetail || new URL(base).origin + " 허락 없음"; continue; }
+        // 뒷단(service worker)에서 불러온다. https 페이지에서 http 주소를 직접 부르면 막힐 수 있다.
+        // 주소가 안 닿아 오래 걸리면 시간 제한으로 끊고 다음 주소로 넘어간다.
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        let res;
+        try {
+          res = message.type.endsWith("-get")
+            ? await fetch(base + "/usage", { method: "GET", cache: "no-store", signal: controller.signal })
+            : message.type === "muse-tools-usage-delete-post"
+              ? await fetch(base + "/usage/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: message.id || "" }), signal: controller.signal })
+              : await fetch(base + "/names", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(message.names || {}), signal: controller.signal });
+        } finally { clearTimeout(timer); }
+        if (!res.ok) { failReason = "http"; failDetail = `HTTP ${res.status} ${res.statusText || ""}`.trim(); continue; }
+        let data = null;
+        if (message.type.endsWith("-get")) {
+          const text = await res.text();
+          try { data = text ? JSON.parse(text) : null; }
+          catch (e) { failReason = "parse"; failDetail = `${e?.message || e} / 응답 앞부분: ${text.slice(0, 80)}`; continue; }
+          const rows = data?.usage ?? data?.names ?? data?.items ?? data?.rows ?? data?.data ?? data;
+          const count = Array.isArray(rows) ? rows.length : (rows && typeof rows === "object" ? Object.keys(rows).length : 0);
+          if (!count) {
+            failReason = "empty";
+            failDetail = `서버 응답은 왔으나 행 0개, 최상위 항목: ${data && typeof data === "object" ? Object.keys(data).join(",") || "없음" : typeof data}`;
+            continue;
+          }
+          sendResponse({ ok: true, base, data, count });
+          return;
+        }
+        sendResponse({ ok: true, base, data });
+        return;
+      } catch (e) {
+        if (e?.name === "AbortError") { failReason = "timeout"; failDetail = "5초 안에 응답 없음"; }
+        else { failReason = "connection"; failDetail = `${e?.name || "Error"}: ${e?.message || e}`; }
+      }
+    }
+    sendResponse({ ok: false, reason: failReason, detail: failDetail });
+  })();
+  return true;
+});
+
+chrome.action.onClicked.addListener((tab) => {
+  if (tab?.id) chrome.tabs.sendMessage(tab.id, { type: "muse-tools-toggle-settings" }).catch(() => {});
+});
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== "muse-tools-request-origin") return false;
+  chrome.permissions.request({ origins: [message.origin] })
+    .then((ok) => sendResponse({ ok }))
+    .catch(() => sendResponse({ ok: false }));
+  return true;
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== "muse-tools-contains-origin") return false;
+  chrome.permissions.contains({ origins: [message.origin] })
+    .then((ok) => sendResponse({ ok }))
+    .catch(() => sendResponse({ ok: false }));
+  return true;
+});
+
+  }
+
+  // ===== 확장본 원문: muse-approvals.js =====
+  {
+(() => {
+  const safeStorageGet = (...args) => { const cb = typeof args.at(-1) === "function"; try { const r = chrome.storage.local.get(...args); if (r && typeof r.catch === "function") return cb ? r.catch(() => undefined) : r; return r; } catch (e) { return cb ? undefined : Promise.reject(e); } };
+  const safeStorageSet = (...args) => { try { const r = chrome.storage.local.set(...args); if (r && typeof r.catch === "function") return r.catch(() => undefined); return r; } catch { return Promise.resolve(); } };
+  const safeOnChanged = (fn) => { try { chrome.storage.onChanged.addListener(fn); } catch {} };
+  if (window.__museToolsAutoAccept) return;
+  window.__museToolsAutoAccept = true;
+
+  // 비활성 창에서도 검토 버튼이 나타나게 페이지가 활성 상태로 보이게 한다.
+  // 페이지 쪽(MAIN world)에도 같은 설정을 넣어 달라고 뒷단에 알리고,
+  // 이쪽 문서에도 바로 적용한다.
+  try {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => false });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+    document.hasFocus = () => true;
+  } catch {}
+  try { chrome.runtime.sendMessage({ type: "muse-tools-keep-page-active" }).catch(() => {}); } catch {}
+
+  // 승인·파일을 나누지 않는다. 자동 수락 토글 하나만 있고,
+  // 검토 표시 버튼, 사이트 항상 허용(펼침 포함), 허용 표시 버튼,
+  // 텍스트 폴백, 사이드바 닫기 버튼 순으로 누른다.
+  // 승인 선택지 자동 선택은 별도 토글(기본 켜짐)이 켜진 경우에만 동작한다.
+  let enabled = false;
+  let optionAutoSelect = false;
+  let globalPaused = false;
+  let history = [];
+  const clickedButtons = new WeakSet();
+  const clickedOptionGroups = new WeakSet();
+
+  const clean = (value) => (value || "").replace(/\s+/g, " ").trim();
+  const isVisible = (element) => Boolean(element.getClientRects().length)
+    && getComputedStyle(element).visibility !== "hidden"
+    && getComputedStyle(element).display !== "none";
+  const labelOf = (element) => clean(element.innerText || element.textContent
+    || element.getAttribute("aria-label") || element.title || "");
+
+  function record(summary) {
+    history = [...history, { at: Date.now(), text: summary }].slice(-30);
+    safeStorageSet({ museToolsApprovalHistory: history });
+  }
+
+  // 검토를 열어 허용을 누른 흐름에서만 사이드바를 닫는다.
+  // 사용자가 직접 연 사이드바는 닫지 않는다.
+  let closePending = false;
+  let closeAttempted = false;
+  let primaryClickedInFlow = false;
+  let closePendingUntil = 0;
+
+  function findButtons(selector) {
+    return [...document.querySelectorAll(selector)]
+      .filter((button) => !button.closest("#muse-tools-settings-panel,#muse-tools-settings-button,#muse-tools-usage-circle,#mainmuse-nudge-panel"))
+      .filter(isVisible)
+      .filter((button) => !button.disabled && button.getAttribute("aria-disabled") !== "true");
+  }
+
+  function clickOnce(button, summary) {
+    if (clickedButtons.has(button) || button.dataset.museToolsAutoAccepted === "1") return false;
+    // 누르기 전에 표시해 같은 버튼을 반복해서 누르지 않는다.
+    clickedButtons.add(button);
+    button.dataset.museToolsAutoAccepted = "1";
+    window.__museToolsPriorityAt = Date.now();
+    record(summary);
+    try { button.click(); } catch {}
+    window.__museToolsPriorityAt = Date.now();
+    return true;
+  }
+
+  const SITE_ALWAYS_RE = /^(이 사이트에 대해 허용|이 사이트 항상 허용|사이트 항상 허용|항상 허용|always allow( for this site)?|allow for this site)$/i;
+  const FALLBACK_RES = [/^(이 작업에 대해 허용|allow for this task)$/i, /^(한 번만 허용|allow once)$/i, /^(허용|allow)$/i];
+  const DENY_RE = /^(거부|거절|취소|decline|reject|deny|cancel)$/i;
+  const OPTION_ALLOW_RE = /^허용$/;
+  const OPTION_DENY_RE = /^거부$/;
+  const OPTION_DANGER_RE = /삭제|결제|구매|공유|발송|전송|송금|이체|delete|payment|pay|purchase|share|send|transfer/i;
+  const CLICKABLE = "button,[role='button'],[role='menuitem']";
+
+  // 같은 카드 안인지: 거부 짝 버튼이 있거나 대화상자 안이면 승인 카드로 본다.
+  function inApprovalCard(button) {
+    let node = button.parentElement;
+    for (let depth = 0; node && depth < 6; depth += 1, node = node.parentElement) {
+      if (node.getAttribute?.("role") === "dialog" || node.getAttribute?.("role") === "alertdialog") return true;
+      const peers = [...node.querySelectorAll(CLICKABLE)];
+      if (peers.some((peer) => peer !== button && DENY_RE.test(labelOf(peer)))) return true;
+    }
+    return false;
+  }
+
+  // 항상 허용이 접혀 있는 경우: 허용 버튼과 같은 카드 안의 펼침 버튼을 찾는다.
+  // 메뉴 팝업 표시가 있거나, 허용 버튼 바로 옆의 화살표 버튼만 대상으로 한다.
+  function findExpandButton(anchorButtons) {
+    for (const anchor of anchorButtons) {
+      // 같은 부모 안의 옆 버튼(분할 버튼 화살표)
+      const siblings = anchor.parentElement
+        ? [...anchor.parentElement.querySelectorAll(CLICKABLE)] : [];
+      for (const cand of siblings) {
+        if (cand === anchor || clickedButtons.has(cand) || !isVisible(cand) || cand.disabled) continue;
+        const label = labelOf(cand);
+        const popup = cand.getAttribute("aria-haspopup");
+        const expanded = cand.getAttribute("aria-expanded");
+        if ((popup === "menu" || popup === "listbox" || expanded === "false")
+          && !DENY_RE.test(label) && !SITE_ALWAYS_RE.test(label)) return cand;
+        if (!label && cand.querySelector?.("svg")) return cand;
+      }
+      // 카드 안의 메뉴 펼침 버튼(더보기·옵션 등)
+      let node = anchor.parentElement;
+      for (let depth = 0; node && depth < 4; depth += 1, node = node.parentElement) {
+        const cands = [...node.querySelectorAll(CLICKABLE)]
+          .filter((cand) => cand !== anchor && !clickedButtons.has(cand) && isVisible(cand) && !cand.disabled)
+          .filter((cand) => {
+            const popup = cand.getAttribute("aria-haspopup");
+            const label = labelOf(cand);
+            return (popup === "menu" || popup === "listbox")
+              && /허용|옵션|더보기|펼치기|more|options/i.test(label || cand.getAttribute("aria-label") || "");
+          });
+        if (cands.length) return cands[0];
+      }
+    }
+    return null;
+  }
+
+  function clickApproval(button, summary) {
+    if (!clickOnce(button, summary)) return false;
+    closePending = true;
+    closeAttempted = false;
+    primaryClickedInFlow = true;
+    closePendingUntil = Date.now() + 30000;
+    return true;
+  }
+
+  // 승인 선택지 자동 선택(1.128 사양): 가장 최근 assistant 메시지의
+  // [승인] 제목 선택지만, 허용/거부 2개일 때, 위험 단어가 없을 때만 허용을 누른다.
+  function isAssistantNode(node) {
+    if (!node || node === document.body || node === document.documentElement) return false;
+    const role = clean([node.getAttribute?.("data-message-author-role"),
+      node.getAttribute?.("data-message-role"), node.getAttribute?.("data-role")].join(" "));
+    if (/^(assistant|ai|model)$/i.test(role)) return true;
+    const label = [node.getAttribute?.("aria-label"), node.getAttribute?.("data-testid")].join(" ");
+    if (/(assistant|어시스턴트 메시지|뮤즈 답변|AI 답변)/i.test(label)) return true;
+    const classId = `${typeof node.className === "string" ? node.className : ""} ${node.id || ""}`;
+    return /(^|[-_\s])assistant([-_\s]|$)/i.test(classId);
+  }
+
+  function latestAssistantMessage() {
+    const candidates = [...document.querySelectorAll(
+      "[data-message-author-role],[data-message-role],[data-role],[aria-label],[data-testid],[class*='assistant' i],[id*='assistant' i]")]
+      .filter((node) => !node.closest?.("#muse-tools-settings-panel,#muse-tools-settings-button,#muse-tools-usage-circle,#mainmuse-nudge-panel"))
+      .filter(isAssistantNode)
+      .filter(isVisible);
+    const messages = candidates.filter((node) => !candidates.some((parent) => parent !== node && parent.contains(node)));
+    return messages.length ? messages[messages.length - 1] : null;
+  }
+
+  // 메시지 안 선택지 버튼은 텍스트 폴백으로 누르지 않는다.
+  // 승인 선택지는 위 scanOptions의 조건을 모두 만족할 때만 누른다.
+  function isInMessage(button) {
+    let node = button.parentElement;
+    while (node && node !== document.body) {
+      if (isAssistantNode(node)) return true;
+      if (node.getAttribute?.("data-message-author-role")
+        || node.getAttribute?.("data-message-role")
+        || node.getAttribute?.("data-role")) return true;
+      node = node.parentElement;
+    }
+    return false;
+  }
+
+  function approvalTitleOf(message) {
+    const text = message.innerText || message.textContent || "";
+    const line = text.split("\n").map((value) => value.trim())
+      .find((value) => value.startsWith("[승인]"));
+    if (line) return line;
+    const titled = [...message.querySelectorAll("*")]
+      .filter((node) => !node.querySelector?.(CLICKABLE))
+      .map((node) => clean(node.innerText || node.textContent || ""))
+      .find((value) => value.startsWith("[승인]"));
+    return titled || "";
+  }
+
+  function scanOptions() {
+    const message = latestAssistantMessage();
+    if (!message) return false;
+    if (!approvalTitleOf(message)) return false;
+    const messageText = clean(message.innerText || message.textContent || "");
+    if (OPTION_DANGER_RE.test(messageText)) return false;
+    const buttons = [...message.querySelectorAll(CLICKABLE)]
+      .filter(isVisible)
+      .filter((button) => !button.disabled && button.getAttribute("aria-disabled") !== "true");
+    const allows = buttons.filter((button) => OPTION_ALLOW_RE.test(labelOf(button)));
+    const denies = buttons.filter((button) => OPTION_DENY_RE.test(labelOf(button)));
+    if (allows.length !== 1 || denies.length !== 1) return false;
+    // 허용·거부를 함께 담은 가장 작은 묶음에 선택지가 정확히 2개여야 한다.
+    let group = allows[0].parentElement;
+    while (group && group !== message && !group.contains(denies[0])) group = group.parentElement;
+    if (!group) return false;
+    const groupButtons = [...group.querySelectorAll(CLICKABLE)]
+      .filter(isVisible)
+      .filter((button) => !button.disabled && button.getAttribute("aria-disabled") !== "true");
+    if (groupButtons.length !== 2) return false;
+    if (clickedOptionGroups.has(group) || group.dataset?.museToolsOptionAutoSelected === "1") return false;
+    clickedOptionGroups.add(group);
+    if (group.dataset) group.dataset.museToolsOptionAutoSelected = "1";
+    return clickOnce(allows[0], "승인 선택지 자동 선택: 허용");
+  }
+
+  // 예약 타이머·주기 검사 없이 화면 변화 감지 시 바로 검사한다.
+  function scan() {
+    if ((!enabled && !optionAutoSelect) || globalPaused) return;
+    if (window.__museToolsUsageReading) return;
+    if (enabled) {
+      // 1) 검토 표시 버튼을 먼저 눌러 검토 화면(사이드바)을 연다.
+      const reviewButtons = findButtons('button[data-pel-click="chat_background_approval_review"]');
+      let acted = false;
+      for (const button of reviewButtons) {
+        if (clickOnce(button, `자동 수락 검토 클릭: ${labelOf(button).slice(0, 95) || "검토"}`)) {
+          acted = true;
+          closePending = true;
+          closeAttempted = false;
+          primaryClickedInFlow = false;
+          closePendingUntil = Date.now() + 30000;
+        }
+      }
+      if (acted) return;
+      // 2) 사이트 항상 허용이 보이면 가장 먼저 누른다.
+      const alwaysButtons = findButtons(CLICKABLE)
+        .filter((button) => SITE_ALWAYS_RE.test(labelOf(button)));
+      for (const button of alwaysButtons) {
+        if (clickApproval(button, `사이트 항상 허용 클릭: ${labelOf(button).slice(0, 95)}`)) return;
+      }
+      const primaryButtons = findButtons('button[data-hatch-approval-primary-action="true"]');
+      // 선택지로 표시된 버튼은 선택지 자동 선택 토글이 담당하므로 폴백에서 제외한다.
+      const fallbackAnchors = findButtons(CLICKABLE)
+        .filter((button) => button.getAttribute("data-option") == null
+          && button.getAttribute("data-choice") == null
+          && button.getAttribute("role") !== "option" && button.getAttribute("role") !== "radio")
+        .filter((button) => !isInMessage(button))
+        .filter((button) => FALLBACK_RES.some((re) => re.test(labelOf(button))) && inApprovalCard(button));
+      // 3) 항상 허용이 접혀 있으면 펼침 버튼을 먼저 눌러 드러낸다.
+      //    펼친 뒤 화면 변화로 다시 검사해 항상 허용을 누르고,
+      //    드러나지 않으면 다음 검사에서 아래 폴백으로 넘어간다.
+      const expandButton = findExpandButton([...primaryButtons, ...fallbackAnchors]);
+      if (expandButton && clickOnce(expandButton, "사이트 항상 허용 펼침 클릭")) return;
+      // 4) 허용 표시 버튼을 누른다.
+      for (const button of primaryButtons) {
+        if (clickApproval(button, `자동 수락 클릭: ${labelOf(button).slice(0, 95) || "기본 동작 버튼"}`)) return;
+      }
+      // 5) 표시 버튼이 없으면 이 작업 허용, 한 번만 허용, 허용 순으로 폴백한다.
+      for (const re of FALLBACK_RES) {
+        const button = fallbackAnchors.find((cand) => re.test(labelOf(cand)));
+        if (button && clickApproval(button, `자동 수락 폴백 클릭: ${labelOf(button).slice(0, 95)}`)) return;
+      }
+    }
+    // 6) 승인 선택지 자동 선택(별도 토글, 기본 켜짐)
+    if (optionAutoSelect && scanOptions()) return;
+    if (!enabled) return;
+    // 7) 허용을 누른 흐름에서만 사이드바를 닫는다. 검토만 열고 허용이 아직 없으면 닫지 않는다. 한 흐름에서 한 번만 누른다.
+    if (!closePending || closeAttempted || !primaryClickedInFlow) return;
+    // 오래 지난 흐름은 버린다. 나중에 사용자가 직접 연 사이드바를 닫지 않는다.
+    if (Date.now() > closePendingUntil) { closePending = false; return; }
+    const closeButton = findButtons('[data-testid="hatch-status-panel-close"]')[0];
+    if (!closeButton) return;
+    closeAttempted = true;
+    closePending = false;
+    window.__museToolsPriorityAt = Date.now();
+    record("자동 수락 사이드바 닫기 클릭");
+    try { closeButton.click(); } catch {}
+    window.__museToolsPriorityAt = Date.now();
+  }
+
+
+  const resolveEnabled = (stored) => stored.museToolsAutoAcceptEnabled != null
+    ? Boolean(stored.museToolsAutoAcceptEnabled)
+    : Boolean(stored.museToolsApprovalEnabled) && Boolean(stored.museToolsFileAcceptEnabled);
+
+  window.addEventListener("muse-tools-usage-done", scan);
+  window.addEventListener("focus", scan);
+  document.addEventListener("visibilitychange", scan);
+  safeStorageGet({
+    museToolsAutoAcceptEnabled: null,
+    museToolsApprovalEnabled: true,
+    museToolsFileAcceptEnabled: true,
+    museToolsGlobalPaused: false,
+    museToolsOptionAutoSelectEnabled: true,
+    museToolsApprovalHistory: []
+  }, (stored) => {
+    if (!stored || typeof stored !== "object") return;
+    enabled = resolveEnabled(stored);
+    globalPaused = Boolean(stored.museToolsGlobalPaused);
+    optionAutoSelect = Boolean(stored.museToolsOptionAutoSelectEnabled);
+    history = Array.isArray(stored.museToolsApprovalHistory) ? stored.museToolsApprovalHistory : [];
+    if (document.body) {
+      new MutationObserver(scan).observe(document.body, { childList: true, subtree: true, attributes: true });
+    }
+    scan();
+  });
+
+  safeOnChanged((changes, area) => {
+    if (area !== "local") return;
+    if (changes.museToolsGlobalPaused) globalPaused = Boolean(changes.museToolsGlobalPaused.newValue);
+    if (changes.museToolsOptionAutoSelectEnabled) optionAutoSelect = Boolean(changes.museToolsOptionAutoSelectEnabled.newValue);
+    if (changes.museToolsAutoAcceptEnabled) enabled = Boolean(changes.museToolsAutoAcceptEnabled.newValue);
+    else if (changes.museToolsApprovalEnabled || changes.museToolsFileAcceptEnabled) {
+      safeStorageGet({
+        museToolsAutoAcceptEnabled: null,
+        museToolsApprovalEnabled: true,
+        museToolsFileAcceptEnabled: true
+      }, (stored) => { if (stored) { enabled = resolveEnabled(stored); if (enabled && !globalPaused) scan(); } });
+    }
+    if (changes.museToolsApprovalHistory) history = changes.museToolsApprovalHistory.newValue || [];
+    if ((enabled || optionAutoSelect) && !globalPaused) scan();
+  });
+})();
+
+  }
+
+  // ===== 확장본 원문: muse-files.js =====
+  {
+(() => {
+  // 파일 다운로드 토글은 창마다 따로 켠다. 토글이 켜진 창에서만
+  // muse-tools-버전.zip 첨부를 크롬 기본 다운로드 폴더에 받고,
+  // 같은 버전은 한 번만 받는다(받은 버전은 저장소에 기록).
+  if (window.__museToolsFileDownload) return;
+  window.__museToolsFileDownload = true;
+  const safeStorageGet = (...args) => { const cb = typeof args.at(-1) === "function"; try { const r = chrome.storage.local.get(...args); if (r && typeof r.catch === "function") return cb ? r.catch(() => undefined) : r; return r; } catch (e) { return cb ? undefined : Promise.reject(e); } };
+  const safeStorageSet = (...args) => { try { const r = chrome.storage.local.set(...args); if (r && typeof r.catch === "function") return r.catch(() => undefined); return r; } catch { return Promise.resolve(); } };
+  const FILE_RE = /muse-tools-(\d+\.\d+\.\d+)\.zip/;
+  const claimed = new Set();
+  const enabledInThisWindow = () => {
+    if (typeof window.__museToolsFileDownloadEnabled === "boolean") return window.__museToolsFileDownloadEnabled;
+    try { return sessionStorage.getItem("museToolsFileDownloadEnabled") === "1"; } catch { return false; }
+  };
+  const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
+  function candidateVersion(el) {
+    const text = clean([el.innerText || el.textContent, el.getAttribute?.("aria-label"), el.title,
+      el.getAttribute?.("download"), el.href || el.getAttribute?.("href")].filter(Boolean).join(" "));
+    const m = text.match(FILE_RE);
+    return m ? m[1] : "";
+  }
+  function record(text) {
+    safeStorageGet({ museToolsFileHistory: [] }, (stored) => {
+      const history = Array.isArray(stored?.museToolsFileHistory) ? stored.museToolsFileHistory : [];
+      safeStorageSet({ museToolsFileHistory: [...history, { at: Date.now(), text }].slice(-30) });
+    });
+  }
+  function download(el, version) {
+    const filename = `muse-tools-${version}.zip`;
+    const href = el.href || el.getAttribute?.("href") || "";
+    if (href && !/^javascript:/i.test(href)) {
+      // 기본 다운로드 폴더에 같은 이름으로 받는다.
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = filename;
+      a.style.display = "none";
+      (document.body || document.documentElement).appendChild(a);
+      a.click();
+      a.remove();
+    } else {
+      el.click();
+    }
+    record(`파일 다운로드: ${filename}`);
+  }
+  function scan() {
+    if (!enabledInThisWindow()) return;
+    const candidates = [...document.querySelectorAll("a[href],button,[role='button']")]
+      .filter((el) => !el.closest("#muse-tools-settings-panel,#muse-tools-settings-button,#muse-tools-usage-circle,#mainmuse-nudge-panel"));
+    for (const el of candidates) {
+      const version = candidateVersion(el);
+      if (!version || claimed.has(version)) continue;
+      // 같은 버전을 두 번 받지 않게 누르기 전에 먼저 표시한다.
+      claimed.add(version);
+      safeStorageGet({ museToolsDownloadedVersions: [] }, (stored) => {
+        const done = Array.isArray(stored?.museToolsDownloadedVersions) ? stored.museToolsDownloadedVersions : [];
+        if (done.includes(version)) return;
+        safeStorageSet({ museToolsDownloadedVersions: [...done, version].slice(-50) });
+        if (enabledInThisWindow()) download(el, version);
+      });
+    }
+  }
+  window.addEventListener("muse-tools-file-download-toggle", scan);
+  if (document.body) {
+    new MutationObserver(scan).observe(document.body, { childList: true, subtree: true, attributes: true });
+  } else {
+    document.addEventListener("DOMContentLoaded", () => {
+      new MutationObserver(scan).observe(document.body, { childList: true, subtree: true, attributes: true });
+      scan();
+    });
+  }
+  scan();
+})();
+
+  }
+
+  // ===== 확장본 원문: muse-usage.js =====
+  {
+(() => {
+  const safeStorageGet = (...args) => { const cb = typeof args.at(-1) === "function"; try { const r = chrome.storage.local.get(...args); if (r && typeof r.catch === "function") return cb ? r.catch(() => undefined) : r; return r; } catch (e) { return cb ? undefined : Promise.reject(e); } };
+  const safeStorageSet = (...args) => { try { const r = chrome.storage.local.set(...args); if (r && typeof r.catch === "function") return r.catch(() => undefined); return r; } catch { return Promise.resolve(); } };
+  // 확장 교체 뒤 끊긴 옛 코드는 사용량 메시지가 실패해도 오류 없이 조용히 멈춘다.
+  let usageStopped = false;
+  let usageServerTimer = null;
+  const contextAlive = () => { try { return Boolean(chrome.runtime?.id); } catch { return false; } };
+  const stopUsageQuietly = () => {
+    usageStopped = true;
+    if (usageServerTimer) { clearInterval(usageServerTimer); usageServerTimer = null; }
+  };
+  const safeSendMessage = (...args) => {
+    if (usageStopped || !contextAlive()) { stopUsageQuietly(); return Promise.resolve(undefined); }
+    const cb = typeof args.at(-1) === "function" ? args.pop() : null;
+    try {
+      const r = chrome.runtime.sendMessage(...args, ...(cb ? [(res) => {
+        let err = null;
+        try { err = chrome.runtime.lastError; } catch { err = true; }
+        if (err) { if (!contextAlive() || /invalidated/i.test(err.message || "")) stopUsageQuietly(); return; }
+        cb(res);
+      }] : []));
+      if (r && typeof r.catch === "function") return r.catch((e) => { if (!contextAlive() || /invalidated/i.test(e?.message || "")) stopUsageQuietly(); return undefined; });
+      return Promise.resolve(r);
+    } catch (e) {
+      if (!contextAlive() || /invalidated/i.test(e?.message || "")) stopUsageQuietly();
+      return Promise.resolve(undefined);
+    }
+  };
+  const safeOnChanged = (fn) => { try { chrome.storage.onChanged.addListener(fn); } catch {} };
+  const safeOnMessage = (fn) => { try { chrome.runtime.onMessage.addListener(fn); } catch {} };
+  if (window.__museToolsUsage) return;
+  let reading = false;
+  let queued = false;
+  const circle = document.createElement("button");
+  circle.type = "button";
+  circle.id = "muse-tools-usage-circle";
+  circle.textContent = "-";
+  circle.title = "사용량 읽기";
+  circle.setAttribute("aria-label", "사용량 읽기");
+  // 왼쪽 아이콘 줄 사용량 동그라미 (설정 아이콘 위). 위치는 muse-settings.js가 잡는다.
+  circle.style.cssText = "position:relative;left:auto;bottom:auto;z-index:2147483647;width:28px;height:28px;min-width:28px;min-height:28px;margin:14px auto;flex:none;visibility:visible;opacity:1;box-sizing:border-box;border:2.5px solid #ddd;border-radius:50%;background:transparent;color:#fff;font:600 12px system-ui,sans-serif;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;overflow:hidden";
+  const gauge = document.createElement("span");
+  gauge.style.cssText = "position:absolute;inset:auto 0 0 0;left:0;right:0;bottom:0;height:0;background:#3b82f6;opacity:.55;pointer-events:none";
+  const circleLabel = document.createElement("span");
+  circleLabel.style.cssText = "position:relative;z-index:1;text-shadow:0 0 3px #000";
+  circleLabel.textContent = "-";
+  circle.textContent = "";
+  circle.append(gauge, circleLabel);
+  let usageAutoOff = false;
+  const applyCircleState = () => {
+    circle.style.background = usageAutoOff ? "#e67e22" : "transparent";
+    gauge.style.display = usageAutoOff ? "none" : "";
+    if (usageAutoOff) gauge.style.height = "0";
+    else { const n = Number(circle.dataset.value); gauge.style.height = Number.isFinite(n) ? Math.min(100, Math.max(0, n)) + "%" : "0"; }
+  };
+  try { safeStorageGet({ museToolsLastUsage: "", museToolsUsageAutoOff: false }, (cfg) => { usageAutoOff = Boolean(cfg.museToolsUsageAutoOff); if (cfg.museToolsLastUsage !== "") setCircleText(String(cfg.museToolsLastUsage)); applyCircleState(); }); } catch {}
+  safeOnChanged((changes, area) => { if (area === "local" && changes.museToolsUsageAutoOff) { usageAutoOff = Boolean(changes.museToolsUsageAutoOff.newValue); applyCircleState(); } });
+  document.documentElement.appendChild(circle);
+  const setCircleText = (text) => { if (circle.dataset.value === text) return; circle.dataset.value = text;
+    circleLabel.textContent = text;
+    circle.style.fontSize = String(text).length >= 3 ? "10px" : "12px";
+    const n = Number(text);
+    gauge.style.height = usageAutoOff ? "0" : (Number.isFinite(n) ? Math.min(100, Math.max(0, n)) + "%" : "0");
+    if (Number.isFinite(n)) { try { safeStorageSet({ museToolsLastUsage: n }); } catch {} }
+  };
+
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const key = (init) => {
+    for (const type of ["keydown", "keyup"]) {
+      document.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init }));
+      window.dispatchEvent(new KeyboardEvent(type, { bubbles: true, cancelable: true, ...init }));
+    }
+  };
+  async function waitPriority() {
+    // 승인 버튼·파일 수락이 먼저다. 최근 우선 작업이 있으면 사용량 읽기를 뒤로 미룬다.
+    for (let i = 0; i < 50; i += 1) {
+      const at = Number(window.__museToolsPriorityAt || 0);
+      if (!at || Date.now() - at > 2000) return;
+      await wait(300);
+    }
+  }
+  let lastReadAt=0;
+  async function collectCandidates(){
+    const candidates=new Set(), pageUrls=new Set(), lazyUrls=new Set();
+    const extract=(t)=>{let i=t.indexOf("createServerReference");while(i>=0){const open=t.indexOf("(",i);if(open>=0){let depth=0,end=-1,inStr="";for(let j=open;j<Math.min(t.length,open+2000);j++){const c=t[j];if(inStr){if(c===inStr&&t[j-1]!=="\\")inStr="";}else if(c==='"'||c==="'")inStr=c;else if(c==="(")depth++;else if(c===")"){depth--;if(!depth){end=j;break;}}}if(end>open){const strings=[...t.slice(open+1,end).matchAll(/"([^"]+)"/g)].map(m=>m[1]);const id=strings.find(x=>/^[0-9a-zA-Z_-]{16,128}$/.test(x));const name=strings.find(x=>/Action$/.test(x));if(id&&name==="fetchSubscriptionAction")candidates.add(id);}}i=t.indexOf("createServerReference",i+1);}};
+    document.querySelectorAll("script[src],link[href]").forEach(el=>{const u=el.src||el.href;if(u&&u.includes("/_next/static/"))pageUrls.add(u);});
+    try{const html=await (await fetch(location.href,{credentials:"include"})).text();for(const m of html.matchAll(/(?:\/_next\/)?static\/(?:immutable\/)?chunks\/[^"'\s]+\.js/g))pageUrls.add(new URL(m[0].startsWith("/")?m[0]:"/_next/"+m[0],location.origin).href);}catch(e){window.__museToolsUsageError=(e?.name||"Error")+": "+(e?.message||e);}
+    let checked=0;
+    for(const src of pageUrls){if(checked>=192)break;checked++;try{const t=await (await fetch(src,{credentials:"omit"})).text();extract(t);for(const m of t.matchAll(/(?:\/_next\/)?static\/(?:immutable\/)?chunks\/[^"'\s]+\.js/g))lazyUrls.add(new URL(m[0].startsWith("/")?m[0]:"/_next/"+m[0],location.origin).href);}catch{}}
+    for(const src of lazyUrls){if(pageUrls.has(src)||checked>=384)continue;checked++;try{extract(await (await fetch(src,{credentials:"omit"})).text());}catch{}}
+    return [...candidates].slice(0,30);
+  }
+  async function readUsage(manual=false){
+    if(usageStopped||!contextAlive()){stopUsageQuietly();return null;}
+    if(reading){queued=true;return null;}
+    if(!manual&&Date.now()-lastReadAt<60000)return null;
+    reading=true;window.__museToolsUsageReading=true;
+    const previous=circle.textContent;setCircleText("…");
+    try{
+      await waitPriority();
+      const saved=localStorage.getItem("museUsageActionId")||"";
+      const list=saved?[saved,...(await collectCandidates()).filter(id=>id!==saved)]:await collectCandidates();
+      let value=null;let resetsAt=null;
+      for(const id of list){
+        const r=await fetch("https://muse.ai/",{method:"POST",credentials:"include",headers:{"Next-Action":id,"Content-Type":"text/plain;charset=UTF-8","Accept":"text/x-component"},body:JSON.stringify([{includeAgreement:false}])});
+        const text=await r.text();
+        const m=text.match(/percentUsed"?\s*[:=]\s*"?(\d+(?:\.\d+)?)/);
+        if(r.ok&&m){value=m[1];const rm=text.match(/resetsAt"?\s*[:=]\s*"?([^",}]+)/);resetsAt=rm?rm[1]:null;localStorage.setItem("museUsageActionId",id);break;}
+      }
+      lastReadAt=Date.now();
+      if(value===null){const err=window.__museToolsUsageError||"값 없음";try{safeStorageGet({museToolsApprovalHistory:[]},(c)=>safeStorageSet({museToolsApprovalHistory:[...(c.museToolsApprovalHistory||[]),{at:Date.now(),text:"사용량 불러오기 실패: "+err}].slice(-50)}));}catch{}}
+      setCircleText(value!==null?String(Number(value)):previous);
+      if(value!==null){const roomId=(location.pathname.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/i)||[location.pathname])[0];try{safeSendMessage({type:"muse-tools-usage-report",usage:Number(value),readAt:new Date().toISOString(),roomId,resetsAt});}catch{}}
+      return value;
+    }catch(e){window.__museToolsUsageError=(e?.name||"Error")+": "+(e?.message||e);try{safeStorageGet({museToolsApprovalHistory:[]},(c)=>safeStorageSet({museToolsApprovalHistory:[...(c.museToolsApprovalHistory||[]),{at:Date.now(),text:"사용량 불러오기 실패: "+window.__museToolsUsageError}].slice(-50)}));}catch{} return null;
+    }finally{reading=false;window.__museToolsUsageReading=false;window.dispatchEvent(new CustomEvent("muse-tools-usage-done"));if(queued){queued=false;setTimeout(()=>readUsage(),500);}}
+  }
+  // 사용량 확인 주기 기본값은 15분이다. 설정에서 바꾸면 타이머를 다시 건다.
+  const startUsageTimer=(minutes)=>{const period=Math.min(1440,Math.max(1,Number(minutes)||15))*60000;if(usageServerTimer)clearInterval(usageServerTimer);usageServerTimer=setInterval(()=>{if(usageStopped||!contextAlive()){stopUsageQuietly();return;}readUsage();safeSendMessage({type:"muse-tools-usage-server-check"},(r)=>{circle.title=r&&r.ok?"사용량 읽기 · 서버 확인됨":"사용량 읽기";});},period);};
+  startUsageTimer(15);
+  try{safeStorageGet({museToolsUsageCheckMinutes:15},(cfg)=>startUsageTimer(cfg?.museToolsUsageCheckMinutes));}catch{}
+  safeOnChanged((changes,area)=>{if(area==="local"&&changes.museToolsUsageCheckMinutes)startUsageTimer(changes.museToolsUsageCheckMinutes.newValue);});
+  circle.addEventListener("click", () => readUsage(true));
+  window.__museToolsUsage = {
+    read: readUsage,
+    beforeWork: () => null,
+    afterWork: () => readUsage()
+  };
+})();
+
+// museToolsUsageAutoRead: 새로고침 시 마지막 값 표시 후 갱신
+setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.click(); } catch {} }, 1500);
+
+  }
+
+  // ===== 확장본 원문: muse-settings.js =====
+  {
+(() => {
+  const safeStorageGet = (...args) => { const cb = typeof args.at(-1) === "function"; try { const r = chrome.storage.local.get(...args); if (r && typeof r.catch === "function") return cb ? r.catch(() => undefined) : r; return r; } catch (e) { return cb ? undefined : Promise.reject(e); } };
+  const safeStorageSet = (...args) => { try { const r = chrome.storage.local.set(...args); if (r && typeof r.catch === "function") return r.catch(() => undefined); return r; } catch { return Promise.resolve(); } };
+  // 확장 교체 뒤 끊긴 옛 코드에서는 메시지가 실패해도 오류를 내지 않고 조용히 멈춘다.
+  // 뒷단 응답을 콜백으로 받아, 응답이 없으면 이유까지 돌려준다.
+  // (약속 방식만 쓰면 응답이 끊겼을 때 이유 없이 비어 표가 연결 실패로만 보였다.)
+  const safeSendMessage = (message) => new Promise((resolve) => {
+    let settled = false;
+    const done = (value) => { if (!settled) { settled = true; resolve(value); } };
+    try {
+      const r = chrome.runtime.sendMessage(message, (res) => {
+        let err = null;
+        try { err = chrome.runtime.lastError; } catch (e) { err = e; }
+        if (err) { done({ ok: false, reason: "no-response", detail: err.message || String(err) }); return; }
+        if (res === undefined) { done({ ok: false, reason: "no-response", detail: "뒷단이 응답 없이 끝남" }); return; }
+        done(res);
+      });
+      if (r && typeof r.catch === "function") r.catch((e) => done({ ok: false, reason: "no-response", detail: e?.message || String(e) }));
+    } catch (e) { done({ ok: false, reason: "no-response", detail: e?.message || String(e) }); }
+    setTimeout(() => done({ ok: false, reason: "no-response", detail: "뒷단 응답 15초 시간 초과" }), 15000);
+  });
+  const safeOnChanged = (fn) => { try { chrome.storage.onChanged.addListener(fn); } catch {} };
+  const safeOnMessage = (fn) => { try { chrome.runtime.onMessage.addListener(fn); } catch {} };
+  if (window.__museToolsSettings) return;
+  window.__museToolsSettings = true;
+
+  const DEFAULTS = {
+    museToolsGlobalPaused: false,
+    museToolsAutoAcceptEnabled: null,
+    museToolsApprovalEnabled: true,
+    museToolsFileAcceptEnabled: true,
+    museToolsUsageSendEnabled: true,
+    museToolsUsageFailLimit: 3,
+    museToolsUsageRetryMinutes: 30,
+    museToolsUsageCheckMinutes: 15,
+    museToolsAutoUpdateEnabled: true,
+    museToolsAutoUpdateCheckMinutes: 15,
+    museToolsAutoUpdateLastCheckAt: 0,
+    museToolsAutoUpdateLatestVersion: "",
+    museToolsRecentRecordLimit: 10,
+    museToolsOptionAutoSelectEnabled: true,
+    museToolsUsageFailCount: 0,
+    museToolsUsageAutoOff: false,
+    museToolsNoticeUrl: "",
+    museToolsSettingsPanelPos: null,
+    museToolsUsageServer: "",
+    mainMuseNudgeEnabled: false,
+    mainMuseIdleMinutes: 10,
+    mainMuseNudgeMessage: "",
+    mainMuseNudgeRoom: "",
+    generalMuseNudgeEnabled: false,
+    generalMuseIdleMinutes: 10,
+    generalMuseNudgeMessage: "",
+    generalMuseNudgeRooms: [],
+    generalMuseNudgeRoom: "",
+    museToolsApprovalHistory: [],
+    museToolsFileHistory: []
+  };
+  const currentRoomId = () => `${location.pathname}${location.search}${location.hash}`;
+  const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
+  const isVisible = (el) => Boolean(el?.getClientRects().length) &&
+    getComputedStyle(el).visibility !== "hidden" && getComputedStyle(el).display !== "none";
+
+  // 기본 주소는 IP 주소다. 예전에 저장된 center 주소는 IP 주소로 바꿔 쓴다.
+  const normalizeUsageServer = (v) => (v || "").trim().replace(/\/$/, "") === "http://center:18090" ? "http://100.90.0.1:18090" : (v || "").trim();
+
+  const gear = document.createElement("button");
+  gear.type = "button";
+  gear.id = "muse-tools-settings-button";
+  gear.title = "뮤즈 도구 설정";
+  gear.setAttribute("aria-label", "뮤즈 도구 설정");
+  gear.style.cssText = "width:44px;height:44px;border:0;border-radius:50%;background:transparent;color:#eee;display:grid;place-items:center;cursor:pointer;padding:0;z-index:2147483647";
+  gear.innerHTML = '<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>';
+  document.documentElement.appendChild(gear);
+  let iconDivider = document.createElement("div");
+  iconDivider.id = "muse-tools-icon-divider";
+  iconDivider.style.cssText = "width:28px;height:1px;background:#555;margin:4px auto;flex:none";
+  let iconDividerCloneSignature = "";
+  // 기본 구분선을 그대로 복사해 우리 자리에 쓴다. 색·여백은 직접 정하지 않는다.
+  function refreshIconDivider() {
+    const source = document.querySelector('[data-testid="hatch-spaces-dock-divider"]');
+    if (!source || source === iconDivider || source.closest("#muse-tools-settings-panel")) return;
+    const signature = source.outerHTML;
+    if (signature === iconDividerCloneSignature && iconDivider.dataset.museToolsDividerClone === "1") return;
+    const clone = source.cloneNode(true);
+    clone.removeAttribute("data-testid");
+    clone.id = "muse-tools-icon-divider";
+    clone.dataset.museToolsDividerClone = "1";
+    if (iconDivider.isConnected) iconDivider.replaceWith(clone);
+    iconDivider = clone;
+    iconDividerCloneSignature = signature;
+  }
+
+  let savedCircle = null;
+  function attachUsageCircle() {
+    const circle = document.getElementById("muse-tools-usage-circle") || savedCircle;
+    if (circle) savedCircle = circle;
+    return circle;
+  }
+
+  function findPlusButton() {
+    const candidates = [...document.querySelectorAll("button,a,[role='button']")]
+      .filter((el) => !el.closest("#muse-tools-settings-panel"))
+      .filter(isVisible)
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.left < 90 && r.bottom < innerHeight - 120 && r.width >= 16 && r.width <= 90 && r.height >= 16 && r.height <= 90;
+      });
+    const label = (el) => clean([el.innerText, el.getAttribute("aria-label"), el.title,
+      el.getAttribute("data-testid")].filter(Boolean).join(" "));
+    return candidates.find((el) => label(el) === "+" || /새 채팅|새 대화|new chat|new conversation|채팅 추가|대화 추가/i.test(label(el)))
+      || candidates.find((el) => {
+        const svg = el.querySelector("svg");
+        if (!svg) return false;
+        const html = svg.innerHTML.replace(/\s+/g, "");
+        // lucide plus 계열: 세로선+가로선
+        return /M12 5v14M5 12h14|M12 4v16M4 12h16|M12 6v12M6 12h12|M12 3v18M3 12h18|M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z/.test(html) || (svg.querySelectorAll('path,line').length >= 2 && /plus/i.test(svg.getAttribute('class') || ''));
+      })
+      || null;
+  }
+
+  function placeIcons() {
+    refreshIconDivider();
+    const dock = document.querySelector('[data-hatch-dock-primary-list]');
+    const chat = document.querySelector('[data-testid="hatch-nav-chat"]') || document.querySelector('[data-hatch-system-lottie-poster="SystemChat"]')?.closest('a');
+    const circle = attachUsageCircle();
+    // 목록(dock)은 my-auto라 세로 가운데에 있다. 그 안에 넣으면 아이콘도 가운데로 내려간다.
+    // 목록 밖 위쪽, 목록 바로 앞에 동그라미·설정·구분선 순서로 넣어 제일 위에 둔다.
+    let parent = null;
+    let anchor = null;
+    if (dock?.parentElement) {
+      parent = dock.parentElement;
+      anchor = dock;
+    } else if (chat?.parentElement) {
+      parent = chat.parentElement;
+      anchor = chat;
+    }
+    if (!parent) return;
+    gear.style.position = "static"; gear.style.width = "44px"; gear.style.height = "44px"; gear.style.minWidth = "44px"; gear.style.minHeight = "44px"; gear.style.display = "grid"; gear.style.placeItems = "center"; gear.style.background = "transparent"; gear.style.margin = "6px auto"; gear.style.flex = "none"; gear.style.visibility = "visible"; gear.style.opacity = "1"; gear.style.alignSelf = "center";
+    if (circle) { circle.style.position = "relative"; circle.style.left = "auto"; circle.style.bottom = "auto"; circle.style.width = "28px"; circle.style.height = "28px"; circle.style.minWidth = "28px"; circle.style.minHeight = "28px"; circle.style.margin = "14px auto"; circle.style.alignSelf = "center"; circle.style.display = "flex"; circle.style.flex = "none"; circle.style.visibility = "visible"; circle.style.opacity = "1"; circle.style.boxSizing = "border-box"; circle.style.border = "2.5px solid #ddd"; }
+    if (iconDivider.dataset.museToolsDividerClone !== "1") {
+      iconDivider.style.position = "static"; iconDivider.style.flex = "none"; iconDivider.style.visibility = "visible"; iconDivider.style.opacity = "1"; iconDivider.style.alignSelf = "center";
+    }
+    const order = [circle, gear, iconDivider].filter(Boolean);
+    const anchorIndex = anchor ? [...parent.children].indexOf(anchor) : parent.children.length;
+    const inPlace = order.every((node, i) => parent.children[anchorIndex - order.length + i] === node);
+    if (!inPlace) {
+      for (const node of order) parent.insertBefore(node, anchor);
+    }
+  }
+
+  // 플로팅 설정 화면
+  let panel = null;
+  let overlapTimer = null;
+
+  function closePanel() {
+    if (overlapTimer) { clearInterval(overlapTimer); overlapTimer = null; }
+    panel?.remove();
+    panel = null;
+  }
+
+  function checkOverlap() {
+    if (!panel?.isConnected) return;
+    const pr = panel.getBoundingClientRect();
+    const clash = [...document.querySelectorAll("button,[role='button']")]
+      .filter((el) => !el.closest("#muse-tools-settings-panel,#muse-tools-settings-button,#muse-tools-usage-circle"))
+      .filter(isVisible)
+      .filter((el) => /^(허용|거부|수락|거절|accept|decline|reject)$/i.test(clean(el.innerText || el.getAttribute("aria-label"))))
+      .some((el) => {
+        const r = el.getBoundingClientRect();
+        return r.left < pr.right && r.right > pr.left && r.top < pr.bottom && r.bottom > pr.top;
+      });
+    if (clash) { panel.style.left = "76px"; } // 겹쳐도 닫지 않고 비킨다
+  }
+
+  const el = (tag, style, text) => {
+    const node = document.createElement(tag);
+    if (style) node.style.cssText = style;
+    if (text != null) node.textContent = text;
+    return node;
+  };
+
+  function switchRow(label, checked, onChange) {
+    let on = Boolean(checked);
+    const row = el("button", "display:flex;align-items:center;gap:8px;width:100%;padding:5px 0;border:0;background:transparent;color:#eee;cursor:pointer;font-size:13px;text-align:left");
+    row.type = "button"; row.setAttribute("role", "switch"); row.setAttribute("aria-checked", String(on));
+    const track = el("span", "width:36px;height:20px;border-radius:999px;position:relative;flex:none;background:" + (on ? "#7b5ea7" : "#4a4a4a"));
+    const knob = el("span", "position:absolute;top:2px;width:16px;height:16px;border-radius:50%;background:#fff;left:" + (on ? "18px" : "2px"));
+    track.appendChild(knob);
+    track.style.marginLeft = "auto"; row.append(el("span", "flex:1;min-width:0", label), track);
+    row.addEventListener("click", () => {
+      on = !on; row.setAttribute("aria-checked", String(on));
+      track.style.background = on ? "#7b5ea7" : "#4a4a4a"; knob.style.left = on ? "18px" : "2px";
+      onChange(on);
+    });
+    return row;
+  }
+
+  // 설정 화면 구분선은 위아래 간격을 전부 같은 값으로 통일한다.
+  const DIVIDER_GAP = "8px";
+  const divider = () => el("div", `margin:${DIVIDER_GAP} 0;border-top:1px solid #3a3a3a`);
+  function section(title) {
+    const box = el("section", `border-top:1px solid #3a3a3a;padding:${DIVIDER_GAP} 0 0;margin:${DIVIDER_GAP} 0 0`);
+    if (title) box.appendChild(el("h3", "margin:0 0 4px;font-size:13px;color:#fff", title));
+    return box;
+  }
+
+  async function openPanel() {
+    if (panel && !panel.isConnected) panel = null;
+    if (panel) { closePanel(); return; }
+    // 확장 업데이트 자동 새로고침 뒤에도 설정 버튼을 누르면 바로 나타나게,
+    // 저장소를 읽기 전에 패널 껍데기부터 먼저 띄운다.
+    // 사용량 표가 한 줄씩 보이게 가로를 넓힌다.
+    panel = el("div", "position:fixed;left:76px;bottom:20px;z-index:2147483646;width:700px;min-width:600px;max-width:calc(100vw - 92px);max-height:88vh;overflow:auto;resize:vertical;min-height:220px;box-sizing:border-box;padding:14px 16px;border:1px solid #444;border-radius:14px;background:rgba(24,24,24,.97);color:#eee;font:13px/1.5 system-ui,sans-serif;box-shadow:0 8px 30px #000a");
+    panel.id = "muse-tools-settings-panel";
+    (document.body || document.documentElement).appendChild(panel);
+    const thisPanel = panel;
+    let cfg;
+    try { cfg = await safeStorageGet(DEFAULTS); } catch { if (panel === thisPanel) closePanel(); return; }
+    if (!cfg || typeof cfg !== "object") { if (panel === thisPanel) closePanel(); return; }
+    if (panel !== thisPanel || !thisPanel.isConnected) return; // 기다리는 동안 닫혔으면 다시 열지 않는다
+    const panelError = el("p", "color:#f99;font-size:12px", "");
+    panelError.id = "muse-tools-panel-error";
+    window.__museToolsSafeSection = (fn) => { try { fn(); } catch (e) { window.__museToolsPanelError(e); } };
+    panel.appendChild(panelError);
+    window.__museToolsPanelError = (e) => { panelError.textContent = "오류: " + (e?.name || "Error") + ": " + (e?.message || e); };
+    if (cfg.museToolsSettingsPanelPos) { panel.style.left = Math.min(Math.max(0, cfg.museToolsSettingsPanelPos.left), Math.max(0, innerWidth - Math.min(700, innerWidth - 92))) + "px"; panel.style.top = Math.min(Math.max(0, cfg.museToolsSettingsPanelPos.top), Math.max(0, innerHeight - 200)) + "px"; panel.style.bottom = "auto"; if (cfg.museToolsSettingsPanelPos.height) { panel.style.height = cfg.museToolsSettingsPanelPos.height + "px"; panel.dataset.savedHeight = cfg.museToolsSettingsPanelPos.height + "px"; } }
+
+    const head = el("div", "display:flex;align-items:center;gap:8px");
+    head.append(el("strong", "flex:1;font-size:15px", "뮤즈 도구 설정"));
+    head.style.cursor = "move"; head.style.touchAction = "none";
+    const minimize = el("button", "border:0;background:transparent;color:#eee;font-size:18px;cursor:pointer;padding:2px 6px", "−");
+    minimize.type = "button"; minimize.title = "최소화";
+    let minimized = false;
+    minimize.addEventListener("click", () => {
+      minimized = !minimized;
+      if (minimized && maximized) { maximized = false; }
+      bodyBox.style.display = minimized ? "none" : ""; maximize.style.display = minimized ? "none" : "";
+      minimize.textContent = minimized ? "+" : "−";
+      panel.style.height = minimized ? "auto" : (panel.dataset.savedHeight || panel.dataset.prevHeight || "");
+      panel.style.minHeight = minimized ? "0" : "220px";
+      panel.style.overflow = minimized ? "hidden" : "auto";
+    });
+    const close = el("button", "border:0;background:transparent;color:#eee;font-size:18px;cursor:pointer;padding:2px 6px", "×");
+    close.type = "button";
+    close.title = "닫기";
+    close.addEventListener("click", closePanel);
+    const maximize = el("button", "border:0;background:transparent;color:#eee;font-size:16px;cursor:pointer;padding:2px 6px", "⛶");
+    maximize.type = "button"; maximize.title = "최대화";
+    let maximized = false;
+    maximize.addEventListener("click", () => {
+      if (minimized) { minimized = false; bodyBox.style.display = ""; minimize.textContent = "−"; panel.style.minHeight = "220px"; panel.style.overflow = "auto"; }
+      maximized = !maximized;
+      minimize.style.display = maximized ? "none" : "";
+      if (maximized) { panel.dataset.prevHeight = panel.style.height === "auto" ? (panel.dataset.savedHeight || "") : panel.style.height; panel.style.height = "92vh"; }
+      else panel.style.height = panel.dataset.prevHeight || panel.dataset.savedHeight || "";
+    });
+    head.append(minimize, maximize, close);
+    const bodyBox = el("div", "");
+    head.addEventListener("pointerdown", (event) => {
+      if (event.target.closest("button")) return;
+      if (maximized) { maximized = false; minimize.style.display = ""; panel.style.height = panel.dataset.prevHeight || panel.dataset.savedHeight || ""; }
+      const rect = panel.getBoundingClientRect();
+      const dx = event.clientX - rect.left, dy = event.clientY - rect.top;
+      const move = (e) => {
+        const left = Math.min(Math.max(0, e.clientX - dx), Math.max(0, innerWidth - panel.offsetWidth));
+        const top = Math.min(Math.max(0, e.clientY - dy), Math.max(0, innerHeight - panel.offsetHeight));
+        panel.style.left = left + "px"; panel.style.top = top + "px"; panel.style.bottom = "auto";
+      };
+      const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); const r = panel.getBoundingClientRect(); safeStorageSet({ museToolsSettingsPanelPos: { left: r.left, top: r.top, height: maximized ? Number(panel.dataset.savedHeight?.replace("px","")) || panel.offsetHeight : panel.offsetHeight } }); };
+      addEventListener("pointermove", move); addEventListener("pointerup", up);
+    });
+    panel.append(head, bodyBox);
+
+    const status = el("p", "display:none;margin:8px 0;color:#cdbfe0;font-size:12px");
+    const say = (text) => { status.textContent = text; status.style.display = text ? "" : "none"; };
+
+    bodyBox.appendChild(divider());
+    const autoAcceptOn = cfg.museToolsAutoAcceptEnabled != null
+      ? Boolean(cfg.museToolsAutoAcceptEnabled)
+      : Boolean(cfg.museToolsApprovalEnabled) && Boolean(cfg.museToolsFileAcceptEnabled);
+    bodyBox.appendChild(switchRow("시스템 승인 자동 허용", autoAcceptOn,
+      (on) => safeStorageSet({ museToolsAutoAcceptEnabled: on, museToolsApprovalEnabled: on, museToolsFileAcceptEnabled: on, ...(on ? { museToolsGlobalPaused: false } : {}) })));
+    // 선택지 버튼 자동 허용은 기본 켜짐. 가장 최근 assistant 메시지의 [승인] 허용/거부만 고른다.
+    bodyBox.appendChild(switchRow("선택지 버튼 자동 허용", cfg.museToolsOptionAutoSelectEnabled !== false,
+      (on) => safeStorageSet({ museToolsOptionAutoSelectEnabled: on })));
+    // 파일 다운로드는 창마다 따로 켠다. 켜진 창에서만 첨부를 받는다.
+    let fileDownloadOn = false;
+    try { fileDownloadOn = sessionStorage.getItem("museToolsFileDownloadEnabled") === "1"; } catch {}
+    window.__museToolsFileDownloadEnabled = fileDownloadOn;
+    bodyBox.appendChild(switchRow("파일 다운로드 (이 창만)", fileDownloadOn, (on) => {
+      window.__museToolsFileDownloadEnabled = on;
+      try { sessionStorage.setItem("museToolsFileDownloadEnabled", on ? "1" : "0"); } catch {}
+      window.dispatchEvent(new Event("muse-tools-file-download-toggle"));
+    }));
+    bodyBox.appendChild(divider());
+    const noticeBox = el("div", "margin:0");
+    const noticeInput = document.createElement("input");
+    noticeInput.type = "text";
+    noticeInput.placeholder = "URL 주소의 내용을 입력창에 넣고 바로 보냅니다.";
+    noticeInput.setAttribute("aria-label", "URL 주소의 내용을 입력창에 넣고 바로 보냅니다.");
+    noticeInput.value = cfg.museToolsNoticeUrl || "";
+    noticeInput.style.cssText = "flex:1;min-width:0;width:auto;box-sizing:border-box;padding:6px;border:1px solid #555;border-radius:6px;background:#222;color:#eee";
+    noticeInput.addEventListener("input", () => safeStorageSet({ museToolsNoticeUrl: noticeInput.value.trim() }));
+    const noticeButton = el("button", "flex:none;margin:0;padding:5px 12px;border:1px solid #89749b;border-radius:6px;background:#4b3a58;color:#fff;cursor:pointer", "보내기");
+    noticeButton.type = "button";
+    const noticeStatus = el("p", "display:none;margin:8px 0 0;color:#cdbfe0;font-size:12px");
+    const setNoticeStatus = (text) => { noticeStatus.textContent = text; noticeStatus.style.display = text ? "" : "none"; };
+    noticeButton.addEventListener("click", async () => {
+      const url = noticeInput.value.trim();
+      safeStorageSet({ museToolsNoticeUrl: url });
+      if (!url) { setNoticeStatus("URL을 입력해 주세요."); return; }
+      let text;
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        text = await res.text();
+        if (!text.trim()) throw new Error("빈 내용");
+      } catch (e) {
+        setNoticeStatus("공지를 읽지 못했습니다: " + (e?.message || e));
+        return;
+      }
+      const input = [...document.querySelectorAll("textarea,[contenteditable='true']")]
+        .filter((node) => !node.closest("#muse-tools-settings-panel") && node.getClientRects().length)
+        .at(-1);
+      if (!input) { setNoticeStatus("입력창을 찾지 못했습니다."); return; }
+      const current = "value" in input ? input.value : input.innerText;
+      if (current.trim()) { setNoticeStatus("입력창이 비어 있지 않아 넣지 않았습니다."); return; }
+      input.focus();
+      if ("value" in input) {
+        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set;
+        setter ? setter.call(input, text) : input.value = text;
+      } else {
+        input.textContent = text;
+      }
+      input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+      setNoticeStatus("");
+      setTimeout(() => {
+        const send = [...document.querySelectorAll("button,[role='button']")]
+          .filter((node) => !node.closest("#muse-tools-settings-panel") && node.getClientRects().length && !node.disabled)
+          .find((node) => /전송|보내기|send/i.test([node.innerText, node.getAttribute("aria-label"), node.title].filter(Boolean).join(" ")));
+        if (send) send.click();
+        else input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+      }, 300);
+    });
+    const noticeRow = el("div", "display:flex;align-items:center;gap:6px");
+    noticeRow.append(noticeInput, noticeButton);
+    noticeBox.append(noticeRow, noticeStatus);
+    bodyBox.appendChild(noticeBox);
+
+    // 사용량 전송 + 뮤즈 사용량 표
+    const usageBox = section("");
+    usageBox.appendChild(switchRow("사용량 전송", cfg.museToolsUsageSendEnabled,
+      (on) => safeStorageSet({ museToolsUsageSendEnabled: on, museToolsUsageAutoOff: false, museToolsUsageFailCount: 0 })));
+    const usagePeriodRow = el("div", "display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin:8px 0;font-size:12px;color:#bbb");
+    const usagePeriodInput = document.createElement("input");
+    usagePeriodInput.type = "number"; usagePeriodInput.min = "1"; usagePeriodInput.max = "1440"; usagePeriodInput.step = "1";
+    usagePeriodInput.value = String(Math.max(1, Number(cfg.museToolsUsageCheckMinutes) || 15));
+    usagePeriodInput.style.cssText = "width:56px;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee";
+    usagePeriodInput.addEventListener("input", () => { const v = Math.min(1440, Math.max(1, Number(usagePeriodInput.value) || 15)); safeStorageSet({ museToolsUsageCheckMinutes: v }); });
+    const retryRow = usagePeriodRow;
+    retryRow.id = "muse-tools-usage-send-row";
+    const failLimitInput = document.createElement("input");
+    failLimitInput.type = "number"; failLimitInput.min = "1"; failLimitInput.max = "99"; failLimitInput.step = "1";
+    failLimitInput.value = String(Math.max(1, Number(cfg.museToolsUsageFailLimit) || 3));
+    failLimitInput.style.cssText = "width:48px;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee";
+    failLimitInput.addEventListener("input", () => { const v = Math.min(99, Math.max(1, Number(failLimitInput.value) || 3)); safeStorageSet({ museToolsUsageFailLimit: v }); });
+    const retryMinutesInput = document.createElement("input");
+    retryMinutesInput.type = "number"; retryMinutesInput.min = "1"; retryMinutesInput.max = "1440"; retryMinutesInput.step = "1";
+    retryMinutesInput.value = String(Math.max(1, Number(cfg.museToolsUsageRetryMinutes) || 30));
+    retryMinutesInput.style.cssText = "width:56px;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee";
+    retryMinutesInput.addEventListener("input", () => { const v = Math.min(1440, Math.max(1, Number(retryMinutesInput.value) || 30)); safeStorageSet({ museToolsUsageRetryMinutes: v }); });
+    const serverInput = document.createElement("input");
+    serverInput.type = "text";
+    serverInput.placeholder = "기본 http://100.90.0.1:18090";
+    serverInput.value = cfg.museToolsUsageServer || "";
+    serverInput.style.cssText = "flex:1;min-width:0;width:auto;box-sizing:border-box;padding:6px;border:1px solid #555;border-radius:6px;background:#222;color:#eee";
+    serverInput.addEventListener("change", async () => {
+      const value = serverInput.value.trim();
+      await safeStorageSet({ museToolsUsageServer: value });
+      if (value) {
+        try { await chrome.permissions?.request({ origins: [new URL(value).origin + "/*"] }); } catch {}
+      }
+      loadNames();
+    });
+    // 사용량 전송 한 줄 순서: 주소 입력칸, 주기, 실패, 재시도
+    retryRow.append(
+      serverInput,
+      el("span", "flex:none;white-space:nowrap", "주기"), usagePeriodInput, el("span", "flex:none;white-space:nowrap", "분"),
+      el("span", "flex:none;white-space:nowrap", "실패"), failLimitInput, el("span", "flex:none;white-space:nowrap", "회"),
+      el("span", "flex:none;white-space:nowrap", "재시도"), retryMinutesInput, el("span", "flex:none;white-space:nowrap", "분"));
+    usageBox.appendChild(retryRow);
+    const permitButton = el("button", "flex:none;margin:0;padding:5px 12px;border:1px solid #89749b;border-radius:6px;background:#4b3a58;color:#fff;cursor:pointer", "허락 받기");
+    permitButton.type = "button";
+    permitButton.addEventListener("click", async () => {
+      const value = normalizeUsageServer(serverInput.value.trim()) || "http://100.90.0.1:18090";
+      await safeStorageSet({ museToolsUsageServer: serverInput.value.trim() });
+      try {
+        const res = await safeSendMessage({ type: "muse-tools-request-origin", origin: new URL(value).origin + "/*" });
+        say(res?.ok ? "허락을 받았습니다." : "허락을 받지 못했습니다.");
+      } catch { say("허락을 받지 못했습니다."); }
+      refreshPermitButton();
+      loadNames();
+    });
+    permitButton.style.display = "none";
+    const permitRow = el("div", "display:flex;justify-content:flex-end;margin:0");
+    permitRow.appendChild(permitButton);
+    usageBox.appendChild(permitRow);
+    const refreshPermitButton = async () => {
+      const value = normalizeUsageServer(serverInput.value.trim()) || "http://100.90.0.1:18090";
+      try {
+        const res = await safeSendMessage({ type: "muse-tools-contains-origin", origin: new URL(value).origin + "/*" });
+        permitButton.style.display = res?.ok ? "none" : "";
+      } catch { permitButton.style.display = ""; }
+    };
+    serverInput.addEventListener("change", refreshPermitButton);
+    // 설정 열자마자 허락 확인: 없으면 허락 받기 버튼 바로, 있으면 숨김.
+    refreshPermitButton();
+    const namesBox = el("div", `margin-top:${DIVIDER_GAP}`);
+    usageBox.appendChild(namesBox);
+    window.__museToolsSafeSection(() => bodyBox.appendChild(usageBox));
+
+    const usageBases = () => {
+      const stored = normalizeUsageServer(serverInput.value.trim());
+      const bases = [stored, "http://100.90.0.1:18090"].filter(Boolean);
+      return [...new Set(bases.map((b) => b.replace(/\/$/, "")))];
+    };
+    let namesBase = "";
+    // resetsAt은 초 단위 숫자 문자열로 올 수 있다. 잘못된 값이면 칸만 비우고 표는 계속 그린다.
+    const resetDateText = (v) => {
+      try {
+        if (v === null || v === undefined || v === "") return "";
+        let d;
+        if (typeof v === "number" || /^\d+(\.\d+)?$/.test(String(v).trim())) {
+          const n = Number(v);
+          if (!Number.isFinite(n) || n <= 0) return "";
+          d = new Date(n < 1e12 ? n * 1000 : n);
+        } else d = new Date(v);
+        return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10);
+      } catch { return ""; }
+    };
+    // 갱신 시각은 지금 시간 형식(YYYY-MM-DD HH:mm:ss) 그대로 한국 시간으로 표시한다.
+    // 초·밀리초 숫자, 숫자 문자열, ISO 문자열을 모두 읽고 잘못된 값이면 칸만 비운다.
+    const koreaDateTimeText = (v) => {
+      try {
+        if (v === null || v === undefined || v === "") return "";
+        let d;
+        if (typeof v === "number" || /^\d+(\.\d+)?$/.test(String(v).trim())) {
+          const n = Number(v);
+          if (!Number.isFinite(n) || n <= 0) return "";
+          d = new Date(n < 1e12 ? n * 1000 : n);
+        } else d = new Date(v);
+        if (Number.isNaN(d.getTime())) return "";
+        const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(d);
+        const get = (t) => parts.find((x) => x.type === t)?.value || "";
+        return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")}`;
+      } catch { return ""; }
+    };
+    // 사이드 채팅 ID를 누르면 설정 화면 안에 플로팅 확인 창을 띄운다.
+    // 확인을 눌렀을 때만 서버에 삭제를 보낸다. 취소하면 아무것도 보내지 않는다.
+    let usageDeleteConfirm = null;
+    function showUsageDeleteConfirm(id) {
+      usageDeleteConfirm?.remove();
+      const box = el("div", "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:10;width:300px;max-width:calc(100% - 32px);box-sizing:border-box;padding:14px;border:1px solid #666;border-radius:12px;background:#262626;color:#eee;box-shadow:0 8px 30px #000c");
+      box.id = "muse-tools-usage-delete-confirm";
+      box.appendChild(el("p", "margin:0 0 6px;font-size:13px", "이 사용량 행을 삭제할까요?"));
+      box.appendChild(el("p", "margin:0 0 12px;font-size:12px;color:#bbb;word-break:break-all", id));
+      const row = el("div", "display:flex;gap:8px;justify-content:flex-end");
+      const cancel = el("button", "padding:5px 14px;border:1px solid #666;border-radius:6px;background:#333;color:#fff;cursor:pointer", "취소");
+      cancel.type = "button";
+      cancel.addEventListener("click", () => { box.remove(); if (usageDeleteConfirm === box) usageDeleteConfirm = null; });
+      const confirm = el("button", "padding:5px 14px;border:1px solid #a55;border-radius:6px;background:#5a2b2b;color:#fff;cursor:pointer", "확인");
+      confirm.type = "button";
+      confirm.addEventListener("click", async () => {
+        confirm.disabled = true;
+        cancel.disabled = true;
+        try {
+          const res = await safeSendMessage({ type: "muse-tools-usage-delete-post", bases: [namesBase || usageBases()[0]], id });
+          box.remove();
+          if (usageDeleteConfirm === box) usageDeleteConfirm = null;
+          say(res?.ok ? "사용량 행을 삭제했습니다." : `사용량 행 삭제에 실패했습니다. 이유: ${res?.reason || "연결 실패"}${res?.detail ? " (" + res.detail + ")" : ""}`);
+          if (res?.ok) loadNames();
+        } catch {
+          box.remove();
+          if (usageDeleteConfirm === box) usageDeleteConfirm = null;
+          say("사용량 행 삭제에 실패했습니다.");
+        }
+      });
+      row.append(cancel, confirm);
+      box.appendChild(row);
+      usageDeleteConfirm = box;
+      panel.appendChild(box);
+    }
+    async function loadNames() {
+      namesBox.replaceChildren(el("p", "color:#bbb;font-size:12px", "뮤즈 사용량 불러오는 중…"));
+      const failReasons = [];
+      const noteReason = (base, reason, detail) => {
+        const text = `${base}: ${reason}${detail ? " (" + detail + ")" : ""}`;
+        if (!failReasons.includes(text)) failReasons.push(text);
+      };
+      for (const base of usageBases()) {
+        try {
+          const res = await safeSendMessage({ type: "muse-tools-usage-names-get", bases: [base] });
+          if (!res?.ok) { noteReason(base, res?.reason || "connection", res?.detail); continue; }
+          const rawData = res.data;
+          const data = rawData?.usage ?? rawData?.names ?? rawData?.items ?? rawData?.rows ?? rawData?.data ?? rawData;
+          const normalizeRow = (row) => (row && typeof row === "object" ? row : { value: row });
+          const entries = (Array.isArray(data)
+            ? data.map((row, index) => [row?.id || row?.address || row?.url || row?.key || row?.name || row?.label || String(index), normalizeRow(row)])
+            : Object.entries(data || {}).map(([id, row]) => [id, normalizeRow(row)])).filter(([id]) => id !== "");
+          // 빈 응답이면 표를 그리지 않고 다음 주소(기본 주소)로 넘어간다.
+          if (!entries.length) {
+            const keys = rawData && typeof rawData === "object" ? Object.keys(rawData).join(",") : typeof rawData;
+            noteReason(base, "empty", `응답은 왔으나 행 0개, 최상위 항목: ${keys || "없음"}`);
+            continue;
+          }
+          namesBase = res.base || base;
+          const table = el("table", "width:100%;border-collapse:collapse;font-size:12px");
+          const headRow = document.createElement("tr");
+          for (const text of ["사이드 채팅 ID", "사용량", "갱신", "뮤즈", "리셋일"]) {
+            headRow.appendChild(el("th", "text-align:left;border-bottom:1px solid #444;padding:3px 4px;color:#bbb;white-space:nowrap", text));
+          }
+          table.appendChild(headRow);
+          for (const [id, row] of entries) {
+            const tr = document.createElement("tr");
+            const addr = el("td", "max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 4px;color:#999;cursor:pointer;text-decoration:underline", id);
+            addr.title = id + " (눌러서 삭제)";
+            addr.addEventListener("click", () => showUsageDeleteConfirm(id));
+            const raw = row?.value ?? row?.usage ?? "";
+            const value = el("td", "padding:3px 4px;white-space:nowrap", raw === "" ? "" : String(Number(raw)));
+            const updated = el("td", "padding:3px 4px;color:#bbb;white-space:nowrap",
+              koreaDateTimeText(row?.at ?? row?.updatedAt ?? row?.updated_at ?? row?.lastUpdated ?? row?.readAt ?? row?.timestamp ?? row?.time));
+            const nameCell = el("td", "padding:3px 4px;white-space:nowrap");
+            const input = document.createElement("input");
+            input.value = row?.name || row?.label || "";
+            input.dataset.id = id;
+            input.dataset.savedValue = input.value.trim();
+            input.style.cssText = "width:90px;box-sizing:border-box;padding:3px 5px;border:1px solid #555;border-radius:5px;background:#222;color:#eee";
+            // 저장 버튼 없이 이름표 칸에서 다른 쪽으로 이동할 때(blur) 즉시 저장한다.
+            // 표를 다시 그리지 않아 이동한 칸의 입력이 끊기지 않는다.
+            input.addEventListener("blur", async () => {
+              if (input.value.trim() === input.dataset.savedValue) return;
+              const names = {};
+              for (const other of namesBox.querySelectorAll("input[data-id]")) {
+                if (other.value.trim()) names[other.dataset.id] = other.value.trim();
+              }
+              try {
+                const res = await safeSendMessage({ type: "muse-tools-usage-names-post", bases: [namesBase || usageBases()[0]], names });
+                if (res?.ok) input.dataset.savedValue = input.value.trim();
+                say(res?.ok ? "이름표를 저장했습니다." : `이름표 저장에 실패했습니다. 이유: ${res?.reason || "연결 실패"}${res?.detail ? " (" + res.detail + ")" : ""}`);
+              } catch { say("이름표 저장에 실패했습니다."); }
+            });
+            input.addEventListener("keydown", (e) => { if (e.key === "Enter") input.blur(); });
+            nameCell.appendChild(input);
+            const reset = el("td", "padding:3px 4px;color:#bbb;white-space:nowrap", resetDateText(row?.resetsAt));
+            tr.append(addr, value, updated, nameCell, reset);
+            table.appendChild(tr);
+          }
+          namesBox.replaceChildren(table);
+          return;
+        } catch (e) { noteReason(base, "connection", e?.name + ": " + (e?.message || e)); }
+      }
+      const reasonText = { permission: "허락 없음", connection: "연결 실패", empty: "빈 응답", "no-response": "뒷단 응답 없음", timeout: "시간 초과", http: "서버 오류 응답", parse: "응답 해석 실패" };
+      const reasons = failReasons.map((r) => r.replace(/: ([a-z-]+)/, (m, code) => ": " + (reasonText[code] || code))).join(" / ") || "연결 실패";
+      namesBox.replaceChildren(el("p", "color:#bbb;font-size:12px",
+        "뮤즈 사용량을 불러오지 못했습니다. 이유: " + reasons + (failReasons.some((r) => r.includes(": permission")) ? " — 허락 받기 버튼을 눌러 주세요." : "")));
+      refreshPermitButton();
+    }
+    loadNames();
+
+    // 깨우기 (메인/일반) + 채팅 고정
+    const generalRooms = Array.isArray(cfg.generalMuseNudgeRooms) && cfg.generalMuseNudgeRooms.length
+      ? cfg.generalMuseNudgeRooms
+      : (cfg.generalMuseNudgeRoom ? [cfg.generalMuseNudgeRoom] : []);
+    const profiles = [
+      { key: "main", title: "메인 뮤즈 깨우기", enabled: cfg.mainMuseNudgeEnabled,
+        idle: cfg.mainMuseIdleMinutes, message: cfg.mainMuseNudgeMessage,
+        roomText: cfg.mainMuseNudgeRoom ? "메인 뮤즈 채팅 1개에 고정됨." : "메인 뮤즈 채팅을 아직 고정하지 않았어요." },
+      { key: "general", title: "일반 뮤즈 깨우기", enabled: cfg.generalMuseNudgeEnabled,
+        idle: cfg.generalMuseIdleMinutes, message: cfg.generalMuseNudgeMessage,
+        roomText: generalRooms.length ? `일반 뮤즈 채팅 ${generalRooms.length}개에 고정됨.` : "일반 뮤즈 채팅을 추가해 주세요." }
+    ];
+    for (const profile of profiles) {
+      const box = section(""); box.firstChild?.remove();
+      const roomStatus = el("span", "flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#bbb;font-size:12px", profile.roomText);
+      box.appendChild(switchRow(profile.title, profile.enabled, async (on) => {
+        const keys = profile.key === "main"
+          ? { enabled: "mainMuseNudgeEnabled", idle: "mainMuseIdleMinutes", message: "mainMuseNudgeMessage" }
+          : { enabled: "generalMuseNudgeEnabled", idle: "generalMuseIdleMinutes", message: "generalMuseNudgeMessage" };
+        await safeStorageSet({ [keys.enabled]: on });
+        if (!on) return;
+        // 깨우기를 켜면 현재 채팅 고정까지 처리 (팝업과 같은 방식)
+        const roomId = currentRoomId();
+        let stored;
+        try { stored = await safeStorageGet(DEFAULTS); } catch { return; }
+        const rooms = Array.isArray(stored.generalMuseNudgeRooms) && stored.generalMuseNudgeRooms.length
+          ? stored.generalMuseNudgeRooms
+          : (stored.generalMuseNudgeRoom ? [stored.generalMuseNudgeRoom] : []);
+        if (profile.key === "main") {
+          if (rooms.includes(roomId)) { roomStatus.textContent = "이 채팅은 일반 뮤즈에 이미 추가돼 있어요."; return; }
+          await safeStorageSet({ mainMuseNudgeRoom: roomId, museToolsMainPinManualUnpin: false });
+          roomStatus.textContent = `메인 뮤즈 채팅에 고정했어요: ${document.title || currentRoomId()}`;
+        } else {
+          if (stored.mainMuseNudgeRoom === roomId) { roomStatus.textContent = "이 채팅은 메인 뮤즈에 이미 고정돼 있어요."; return; }
+          if (!rooms.includes(roomId)) rooms.push(roomId);
+          await safeStorageSet({ generalMuseNudgeRooms: rooms, generalMuseNudgeRoom: "" });
+          roomStatus.textContent = `일반 뮤즈 채팅 ${rooms.length}개에 고정됨: ${document.title || currentRoomId()}`;
+        }
+      }));
+      // 깨우기 바로 아래 줄: 주기 입력칸, 그 옆 같은 줄에 상태 표시
+      const idleRow = el("div", "display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin:8px 0;font-size:12px;color:#bbb");
+      idleRow.appendChild(el("span", "flex:none;white-space:nowrap", "주기"));
+      const idleInput = document.createElement("input");
+      idleInput.type = "number";
+      idleInput.min = "1"; idleInput.max = "240"; idleInput.step = "1";
+      idleInput.value = String(profile.idle || 10);
+      idleInput.style.cssText = "width:56px;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee";
+      idleInput.addEventListener("change", () => {
+        const minutes = Math.min(240, Math.max(1, Number(idleInput.value) || 10));
+        idleInput.value = String(minutes);
+        safeStorageSet({ [profile.key === "main" ? "mainMuseIdleMinutes" : "generalMuseIdleMinutes"]: minutes });
+      });
+      idleRow.append(idleInput, el("span", "flex:none;white-space:nowrap", "분"), roomStatus);
+      box.appendChild(idleRow);
+      box.appendChild(el("label", "display:block;margin:4px 0 3px;font-size:12px;color:#bbb", "메시지"));
+      const messageInput = document.createElement("textarea");
+      messageInput.rows = 3;
+      messageInput.maxLength = 10000;
+      messageInput.value = profile.message || "";
+      messageInput.style.cssText = "width:100%;box-sizing:border-box;padding:6px;border:1px solid #555;border-radius:6px;background:#222;color:#eee;resize:vertical";
+      messageInput.addEventListener("change", () => {
+        safeStorageSet({
+          [profile.key === "main" ? "mainMuseNudgeMessage" : "generalMuseNudgeMessage"]:
+            messageInput.value.trim()
+        });
+      });
+      box.appendChild(messageInput);
+      window.__museToolsSafeSection(() => bodyBox.appendChild(box));
+    }
+
+    // 최근 기록: 승인·선택·파일 기록을 시간순으로 합쳐 표시하고, 종류별 색·두 글자(승인/선택/파일)로 구분한다.
+    const recordsBox = section("");
+    const recordsHead = el("div", "display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin:0 0 4px;font-size:12px;color:#bbb");
+    recordsHead.id = "muse-tools-records-head";
+    const recordLimitInput = document.createElement("input");
+    recordLimitInput.type = "number"; recordLimitInput.min = "1"; recordLimitInput.max = "50"; recordLimitInput.step = "1";
+    recordLimitInput.value = String(Math.min(50, Math.max(1, Number(cfg.museToolsRecentRecordLimit) || 10)));
+    recordLimitInput.setAttribute("aria-label", "최근 기록 표시 개수");
+    recordLimitInput.style.cssText = "width:56px;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee";
+    const recordsDeleteButton = el("button", "flex:none;padding:4px 12px;border:1px solid #a55;border-radius:6px;background:#5a2b2b;color:#fff;cursor:pointer", "삭제");
+    recordsDeleteButton.type = "button";
+    // 최근 기록 제목 아래 줄에 표시 개수 설정과 삭제 버튼을 같은 줄로: 표시[10] 삭제
+    recordsHead.append(el("h3", "margin:0;font-size:13px;color:#fff;flex:none;white-space:nowrap", "최근 기록"));
+    recordsBox.appendChild(recordsHead);
+    const recordsControlRow = el("div", "display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin:0 0 4px;font-size:12px;color:#bbb");
+    recordsControlRow.append(
+      el("span", "flex:none;white-space:nowrap", "표시"), recordLimitInput, recordsDeleteButton);
+    recordsBox.appendChild(recordsControlRow);
+    const recordsListBox = el("div", "");
+    recordsBox.appendChild(recordsListBox);
+    let approvalRecords = Array.isArray(cfg.museToolsApprovalHistory) ? cfg.museToolsApprovalHistory : [];
+    let fileRecords = Array.isArray(cfg.museToolsFileHistory) ? cfg.museToolsFileHistory : [];
+    const recordTime = (r) => Number(r?.at || r?.time || r?.timestamp) || 0;
+    const formatRecordTime = (at) => {
+      if (!at) return "";
+      const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Seoul",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}).formatToParts(new Date(at)).map((x) => [x.type, x.value]));
+      return `${p.year}-${p.month}-${p.day} ${p.hour === "24" ? "00" : p.hour}:${p.minute}:${p.second}`;
+    };
+    const renderRecords = () => {
+      const limit = Math.min(50, Math.max(1, Number(recordLimitInput.value) || 10));
+      const grouped = new Map();
+      const kindOf = (r, fallback) => /선택지|선택/.test(String(r?.text || r?.message || r)) ? { kind: "선택", color: "#8ecae6" } : fallback;
+      const merged = [
+        ...approvalRecords.map((r) => ({ record: r, ...kindOf(r, { kind: "승인", color: "#cdbfe0" }) })),
+        ...fileRecords.map((r) => ({ record: r, ...kindOf(r, { kind: "파일", color: "#9fd3a8" }) }))
+      ].sort((a, b) => recordTime(a.record) - recordTime(b.record));
+      for (const item of merged) {
+        const text = String(item.record?.text || item.record?.message || item.record);
+        const key = item.kind + "\n" + text;
+        const prev = grouped.get(key);
+        grouped.set(key, { ...item, text, at: recordTime(item.record), count: (prev?.count || 0) + 1 });
+      }
+      const records = [...grouped.values()].sort((a, b) => b.at - a.at).slice(0, limit);
+      if (!records.length) {
+        recordsListBox.replaceChildren(el("p", "color:#bbb;font-size:12px;margin:4px 0", "기록 없음"));
+        return;
+      }
+      const list = el("ul", "margin:4px 0;padding-left:0;list-style:none;width:100%;font-size:12px;color:#ccc");
+      for (const record of records) {
+        const li = el("li", "margin:2px 0;width:100%;word-break:break-all;text-align:left");
+        const time = formatRecordTime(record.at);
+        if (time) li.appendChild(el("span", "color:#999", time + " "));
+        li.appendChild(el("span", `color:${record.color};font-weight:700`, record.kind + " "));
+        li.appendChild(el("span", "", record.text + (record.count > 1 ? ` (${record.count}회)` : "")));
+        list.appendChild(li);
+      }
+      recordsListBox.replaceChildren(list);
+    };
+    // 표시 개수를 바꾸면 저장하고 목록에 즉시 반영한다.
+    recordLimitInput.addEventListener("input", () => {
+      const v = Math.min(50, Math.max(1, Number(recordLimitInput.value) || 10));
+      safeStorageSet({ museToolsRecentRecordLimit: v });
+      renderRecords();
+    });
+    // 삭제는 확인 버튼을 눌렀을 때만 승인·파일 기록을 모두 지운다.
+    let recordsDeleteConfirm = null;
+    recordsDeleteButton.addEventListener("click", () => {
+      recordsDeleteConfirm?.remove();
+      const box = el("div", "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:10;width:300px;max-width:calc(100% - 32px);box-sizing:border-box;padding:14px;border:1px solid #666;border-radius:12px;background:#262626;color:#eee;box-shadow:0 8px 30px #000c");
+      box.id = "muse-tools-records-delete-confirm";
+      box.appendChild(el("p", "margin:0 0 12px;font-size:13px", "최근 기록을 모두 삭제할까요?"));
+      const row = el("div", "display:flex;gap:8px;justify-content:flex-end");
+      const cancel = el("button", "padding:5px 14px;border:1px solid #666;border-radius:6px;background:#333;color:#fff;cursor:pointer", "취소");
+      cancel.type = "button";
+      cancel.addEventListener("click", () => { box.remove(); if (recordsDeleteConfirm === box) recordsDeleteConfirm = null; });
+      const confirm = el("button", "padding:5px 14px;border:1px solid #a55;border-radius:6px;background:#5a2b2b;color:#fff;cursor:pointer", "확인");
+      confirm.type = "button";
+      confirm.addEventListener("click", async () => {
+        confirm.disabled = true; cancel.disabled = true;
+        await safeStorageSet({ museToolsApprovalHistory: [], museToolsFileHistory: [] });
+        approvalRecords = []; fileRecords = [];
+        box.remove(); if (recordsDeleteConfirm === box) recordsDeleteConfirm = null;
+        renderRecords();
+        say("최근 기록을 삭제했습니다.");
+      });
+      row.append(cancel, confirm);
+      box.appendChild(row);
+      recordsDeleteConfirm = box;
+      panel.appendChild(box);
+    });
+    renderRecords();
+    try { chrome.storage?.onChanged?.addListener((changes) => {
+      let changed = false;
+      if (changes.museToolsApprovalHistory) { approvalRecords = changes.museToolsApprovalHistory.newValue || []; changed = true; }
+      if (changes.museToolsFileHistory) { fileRecords = changes.museToolsFileHistory.newValue || []; changed = true; }
+      if (changed) renderRecords();
+    }); } catch {}
+    bodyBox.appendChild(recordsBox);
+    // 자동 업데이트: 최근 기록 아래 구분선 아래에 둔다. 기본 켜짐, 초대 시험 버튼은 맨 아래 그대로.
+    bodyBox.appendChild(divider());
+    const versionField = (label) => {
+      const input = document.createElement("input");
+      input.type = "text"; input.readOnly = true;
+      input.setAttribute("aria-label", label);
+      input.style.cssText = "width:72px;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee;text-align:center";
+      return input;
+    };
+    const currentVersionField = versionField("현재 버전");
+    const latestVersionField = versionField("신규 버전");
+    const autoUpdateCheckField = el("span", "flex:none;white-space:nowrap;color:#bbb;font-size:12px");
+    const formatCheckTime = (at) => {
+      if (!at) return "없음";
+      const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Seoul",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}).formatToParts(new Date(at)).map((x) => [x.type, x.value]));
+      return `${p.year}-${p.month}-${p.day} ${p.hour === "24" ? "00" : p.hour}:${p.minute}:${p.second}`;
+    };
+    const compareVersionText = (a, b) => {
+      const pa = String(a || "").split(".").map((n) => Number(n) || 0);
+      const pb = String(b || "").split(".").map((n) => Number(n) || 0);
+      for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+        if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+      }
+      return 0;
+    };
+    const refreshAutoUpdateInfo = async () => {
+      let version = "";
+      try { version = chrome.runtime.getManifest().version; } catch {}
+      let last = cfg.museToolsAutoUpdateLastCheckAt;
+      let latest = cfg.museToolsAutoUpdateLatestVersion;
+      try {
+        const stored = await safeStorageGet({ museToolsAutoUpdateLastCheckAt: 0, museToolsAutoUpdateLatestVersion: "" });
+        if (stored) { last = stored.museToolsAutoUpdateLastCheckAt; latest = stored.museToolsAutoUpdateLatestVersion; }
+      } catch {}
+      currentVersionField.value = version || "확인 불가";
+      // 신규 칸 기본값은 현재 버전이다. 확인한 신규 버전이 있을 때만 그 값을 보인다.
+      latestVersionField.value = latest || version || "확인 불가";
+      // 신규 버전이 현재보다 높을 때만 색으로 구분한다.
+      const newer = Boolean(version && latest && compareVersionText(latest, version) > 0);
+      latestVersionField.style.color = newer ? "#ffd166" : "#eee";
+      latestVersionField.style.borderColor = newer ? "#ffd166" : "#555";
+      latestVersionField.style.fontWeight = newer ? "700" : "";
+      autoUpdateCheckField.textContent = `확인 ${formatCheckTime(last)}`;
+    };
+    bodyBox.appendChild(switchRow("자동 업데이트", cfg.museToolsAutoUpdateEnabled !== false, (on) => {
+      safeStorageSet({ museToolsAutoUpdateEnabled: on });
+      if (on) { safeSendMessage({ type: "muse-tools-auto-update-check" }); setTimeout(refreshAutoUpdateInfo, 1500); }
+    }));
+    const autoUpdatePeriodRow = el("div", "display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin:8px 0 0;font-size:12px;color:#bbb");
+    const autoUpdatePeriodInput = document.createElement("input");
+    autoUpdatePeriodInput.type = "number"; autoUpdatePeriodInput.min = "1"; autoUpdatePeriodInput.max = "1440"; autoUpdatePeriodInput.step = "1";
+    autoUpdatePeriodInput.value = String(Math.max(1, Number(cfg.museToolsAutoUpdateCheckMinutes) || 15));
+    autoUpdatePeriodInput.style.cssText = "width:56px;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee";
+    autoUpdatePeriodInput.addEventListener("input", () => {
+      const v = Math.min(1440, Math.max(1, Number(autoUpdatePeriodInput.value) || 15));
+      safeStorageSet({ museToolsAutoUpdateCheckMinutes: v });
+      safeSendMessage({ type: "muse-tools-auto-update-reschedule" });
+    });
+    autoUpdatePeriodRow.append(el("span", "flex:none;white-space:nowrap", "주기"), autoUpdatePeriodInput, el("span", "flex:none;white-space:nowrap", "분"),
+      el("span", "flex:none;white-space:nowrap", "현재"), currentVersionField,
+      el("span", "flex:none;white-space:nowrap", "신규"), latestVersionField, autoUpdateCheckField);
+    bodyBox.append(autoUpdatePeriodRow, status);
+    refreshAutoUpdateInfo();
+    const inviteTestButton = el("button", "margin:8px 0;padding:5px 12px;border:1px solid #555;border-radius:6px;background:#333;color:#fff;cursor:pointer", "초대 시험");
+    inviteTestButton.type = "button";
+    inviteTestButton.addEventListener("click", () => window.__museToolsInviteCopyTest?.());
+    window.__museToolsSafeSection(() => bodyBox.appendChild(inviteTestButton));
+    try {
+      const diag = [...panel.querySelectorAll("[role='switch']")].map((b) => { const r = b.getBoundingClientRect(); return `${b.textContent.trim()}:${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)}x${Math.round(r.height)}`; }).join(" ");
+      const railR = gear.getBoundingClientRect();
+      const entry = { at: Date.now(), text: `위치 토글 ${diag} 아이콘 ${Math.round(railR.left)},${Math.round(railR.top)}` };
+      safeStorageGet({ museToolsApprovalHistory: [] }, (c) => safeStorageSet({ museToolsApprovalHistory: [...(c.museToolsApprovalHistory || []), entry].slice(-50), museToolsPositionLog: entry.text }));
+    } catch {}
+    new ResizeObserver(() => { if (panel?.isConnected && panel.offsetHeight > 120 && !minimized) { panel.dataset.savedHeight = panel.offsetHeight + "px"; const r = panel.getBoundingClientRect(); safeStorageSet({ museToolsSettingsPanelPos: { left: r.left, top: r.top, height: panel.offsetHeight } }); } }).observe(panel);
+    (document.body || document.documentElement).appendChild(panel);
+    overlapTimer = setInterval(checkOverlap, 500);
+  }
+
+  gear.addEventListener("click", openPanel);
+  safeOnMessage((message) => {
+    if (message?.type === "muse-tools-toggle-settings") openPanel();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && panel) closePanel();
+  });
+
+  placeIcons();
+  let placeTimer = null;
+  new MutationObserver(() => {
+    if (placeTimer) return;
+    placeTimer = setTimeout(() => { placeTimer = null; placeIcons(); }, 400);
+  }).observe(document.documentElement, { childList: true, subtree: true });
+  setInterval(placeIcons, 3000);
+})();
+
+(() => { const has = /invite|pair/i.test(location.href); if (has) { try { const r = chrome.storage.local.set({ museToolsInviteLinkReceived: true }); if (r && r.catch) r.catch(() => {}); } catch {} } })();
+
+(() => {
+  let done = false;
+  const inviteCopyTest = async () => {
+    if (done) return;
+    const btns = [...document.querySelectorAll("button,[role='button'],a")].filter((b) => !b.closest("#muse-tools-settings-panel,#muse-tools-settings-button,#muse-tools-usage-circle"));
+    let copyBtn = btns.find((b) => /링크 복사|copy.*link/i.test(b.textContent || b.getAttribute("aria-label") || ""));
+    if (!copyBtn) {
+      const settingsBtn = btns.find((b) => /초대|invite/i.test(b.textContent || b.getAttribute("aria-label") || ""));
+      if (!settingsBtn) return;
+      settingsBtn.click();
+      await new Promise((r) => setTimeout(r, 800));
+      const btns2 = [...document.querySelectorAll("button,[role='button'],a")].filter((b) => !b.closest("#muse-tools-settings-panel,#muse-tools-settings-button,#muse-tools-usage-circle"));
+      copyBtn = btns2.find((b) => /링크 복사|copy.*link/i.test(b.textContent || b.getAttribute("aria-label") || ""));
+      if (!copyBtn) return;
+    }
+    done = true;
+    try {
+      copyBtn.click();
+      await new Promise((r) => setTimeout(r, 600));
+      const text = await navigator.clipboard.readText().catch(() => "");
+      const received = Boolean(text && /^https?:\/\//.test(text.trim()));
+      try { const r = chrome.storage.local.set({ museToolsInviteLinkReceived: received }); if (r && r.catch) r.catch(() => {}); } catch {}
+    } catch { try { const r = chrome.storage.local.set({ museToolsInviteLinkReceived: false }); if (r && r.catch) r.catch(() => {}); } catch {} }
+  };
+  window.__museToolsInviteCopyTest = () => { done = false; return inviteCopyTest(); };
+})();
+
+  }
+
+  // ===== 확장본 원문: content.js =====
+  {
+(() => {
+  const safeStorageGet = (...args) => { const cb = typeof args.at(-1) === "function"; try { const r = chrome.storage.local.get(...args); if (r && typeof r.catch === "function") return cb ? r.catch(() => undefined) : r; return r; } catch (e) { return cb ? undefined : Promise.reject(e); } };
+  const safeStorageSet = (...args) => { try { const r = chrome.storage.local.set(...args); if (r && typeof r.catch === "function") return r.catch(() => undefined); return r; } catch { return Promise.resolve(); } };
+  const safeSendMessage = (...args) => { const cb = typeof args.at(-1) === "function"; try { const r = chrome.runtime.sendMessage(...args); if (r && typeof r.catch === "function") return cb ? r.catch(() => undefined) : r; return r; } catch (e) { return cb ? undefined : Promise.reject(e); } };
+  const safeOnChanged = (fn) => { try { chrome.storage.onChanged.addListener(fn); } catch {} };
+  const safeOnMessage = (fn) => { try { chrome.runtime.onMessage.addListener(fn); } catch {} };
+  const DEFAULT_MAIN_MESSAGE = "";
+  const DEFAULT_GENERAL_MESSAGE = "";
+  const DEFAULT_IDLE_MINUTES = 10;
+  let settings = {
+    main: { enabled: false, idleMinutes: DEFAULT_IDLE_MINUTES, message: DEFAULT_MAIN_MESSAGE, room: "" },
+    general: { enabled: false, idleMinutes: DEFAULT_IDLE_MINUTES, message: DEFAULT_GENERAL_MESSAGE, rooms: [] }
+  };
+  let lastCycleAt = { main: Date.now(), general: Date.now() };
+  let awaitingMuseReply = { main: false, general: false };
+  let lastAssistantSignature = "";
+  let scanTimer = null;
+  let observer = null;
+  let panel;
+  let panelPosition = null;
+  let wakePanelCollapsed = true;
+  let globalPaused = false;
+  let lastResults = { main: null, general: null };
+  let countdownNodes = { main: null, general: null };
+  let sending = false;
+  let pendingSend = { main: false, general: false };
+  let debugLog = [];
+  let panelNotice = "";
+
+  const clean = (value) => (value || "").replace(/\s+/g, " ").trim();
+  const isVisible = (element) => Boolean(element?.getClientRects().length) && getComputedStyle(element).visibility !== "hidden";
+  const currentRoomId = () => `${location.pathname}${location.search}${location.hash}`;
+  const enabledStorageKey = (profile) => profile === "main" ? "mainMuseNudgeEnabled" : "generalMuseNudgeEnabled";
+  const cycleStateKey = (profile) => `museToolsWakeCycle:${profile}:${encodeURIComponent(currentRoomId())}`;
+  function saveCycleState(profile) {
+    try {
+      sessionStorage.setItem(cycleStateKey(profile), JSON.stringify({
+        at: lastCycleAt[profile],
+        assistantSignature: lastAssistantSignature,
+        awaitingReply: awaitingMuseReply[profile],
+        lastResult: lastResults[profile]
+      }));
+    } catch { /* Keep the in-memory timer if browser storage is unavailable. */ }
+  }
+
+  function setCycleAt(profile, at = Date.now()) {
+    lastCycleAt[profile] = at;
+    saveCycleState(profile);
+  }
+
+  function setLastResult(profile, status) {
+    lastResults[profile] = { at: Date.now(), status };
+    saveCycleState(profile);
+    updateCountdowns();
+  }
+
+  function getLatestMuseReplySignature() {
+    const root = chatRoot();
+    const markedNodes = [...root.querySelectorAll("[aria-label], [data-message-author-role], [data-message-role], [data-role], [data-testid]")]
+      .filter(isVisible)
+      .filter((node) => {
+        const role = [node.getAttribute("data-message-author-role"), node.getAttribute("data-message-role"), node.getAttribute("data-role")].join(" ");
+        const label = [node.getAttribute("aria-label"), node.getAttribute("data-testid")].join(" ");
+        return /^(assistant|ai|model)$/i.test(clean(role)) || /(assistant|어시스턴트 메시지|뮤즈 답변|AI 답변)/i.test(label);
+      });
+    const messages = markedNodes.filter((node) => !markedNodes.some((parent) => parent !== node && parent.contains(node)));
+    const signatures = messages.map((node) => {
+      const id = node.getAttribute("data-message-id") || node.id || "";
+      return `${id}:${clean(node.innerText || node.textContent || "")}`;
+    }).filter((value) => !value.endsWith(":"));
+    return signatures.length ? signatures[signatures.length - 1] : "";
+  }
+
+  function recordMuseReply(signature, at = Date.now()) {
+    if (!signature || signature === lastAssistantSignature) return false;
+    const wasAwaiting = awaitingMuseReply.main || awaitingMuseReply.general;
+    lastAssistantSignature = signature;
+    for (const profile of ["main", "general"]) {
+      lastCycleAt[profile] = at;
+      awaitingMuseReply[profile] = false;
+      lastResults[profile] = { at, status: "AI 답변 확인" };
+      saveCycleState(profile);
+    }
+    panelNotice = "";
+    renderPanel();
+    if (wasAwaiting) { try { window.__museToolsUsage?.afterWork(); } catch {} }
+    return true;
+  }
+
+  function restoreCycleState() {
+    lastAssistantSignature = getLatestMuseReplySignature();
+    for (const profile of ["main", "general"]) {
+      try {
+        const stored = JSON.parse(sessionStorage.getItem(cycleStateKey(profile)) || "null");
+        if (stored && stored.assistantSignature === lastAssistantSignature && Number.isFinite(stored.at)) {
+          lastCycleAt[profile] = stored.at;
+          awaitingMuseReply[profile] = Boolean(stored.awaitingReply);
+          lastResults[profile] = stored.lastResult || null;
+        } else {
+          lastCycleAt[profile] = Date.now();
+          awaitingMuseReply[profile] = false;
+          lastResults[profile] = null;
+          saveCycleState(profile);
+        }
+      } catch {
+        lastCycleAt[profile] = Date.now();
+        awaitingMuseReply[profile] = false;
+        lastResults[profile] = null;
+      }
+    }
+  }
+  const profileHasRoom = (profile, roomId = currentRoomId()) => profile === "main"
+    ? Boolean(settings.main.room) && settings.main.room === roomId
+    : settings.general.rooms.includes(roomId);
+  const isEnabled = (profile) => !globalPaused && settings[profile].enabled && profileHasRoom(profile);
+
+  function formatRemaining(milliseconds) {
+    const seconds = Math.ceil(Math.max(0, milliseconds) / 1000);
+    return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+  }
+
+  function updateCountdowns() {
+    for (const profile of ["main", "general"]) {
+      const node = countdownNodes[profile];
+      if (!node?.isConnected) continue;
+      const result = lastResults[profile];
+      const last = result ? `마지막: ${result.status} (${new Date(result.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})` : "아직 동작 기록 없음";
+      if (globalPaused) {
+        node.textContent = `전체 일시정지 · ${last}`;
+      } else if (!settings[profile].enabled || !profileHasRoom(profile)) {
+        node.textContent = `깨우기 꺼짐 · ${last}`;
+      } else {
+        const remaining = settings[profile].idleMinutes * 60_000 - (Date.now() - lastCycleAt[profile]);
+        node.textContent = `${awaitingMuseReply[profile] ? "답변 대기 · " : "다음 확인 "}${formatRemaining(remaining)} · ${last}`;
+      }
+    }
+  }
+
+  function setWakePanelCollapsed(collapsed) {
+    wakePanelCollapsed = true;
+    try { sessionStorage.setItem("museToolsWakePanelCollapsed", collapsed ? "1" : "0"); } catch {}
+    renderPanel();
+  }
+
+  function applyPanelPosition() {
+    if (!panel || !Number.isFinite(panelPosition)) return;
+    const maxTop = Math.max(0, innerHeight - panel.offsetHeight);
+    let top = Math.min(Math.max(0, panelPosition), maxTop);
+    const other = document.querySelector("#muse-tools-approval-panel");
+    if (other?.isConnected) {
+      const otherRect = other.getBoundingClientRect();
+      if (top < otherRect.bottom && top + panel.offsetHeight > otherRect.top) {
+        const alternatives = [otherRect.top - panel.offsetHeight, otherRect.bottom]
+          .filter((candidate) => candidate >= 0 && candidate <= maxTop);
+        if (alternatives.length) top = alternatives.sort((a, b) => Math.abs(a - top) - Math.abs(b - top))[0];
+      }
+    }
+    panel.style.right = "14px";
+    panel.style.top = `${top}px`;
+    panel.style.bottom = "auto";
+    panel.style.left = "auto";
+    panelPosition = top;
+  }
+
+  function makeDraggable(handle) {
+    handle.style.cssText += ";cursor:grab;user-select:none";
+    handle.title = "끌어서 위치 이동";
+    handle.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      const rect = panel.getBoundingClientRect();
+      const startY = event.clientY;
+      const originTop = rect.top;
+      const pointerId = event.pointerId;
+      handle.style.cursor = "grabbing";
+      panel.style.top = `${originTop}px`;
+      panel.style.bottom = "auto";
+      panel.style.left = "auto";
+      panel.style.right = "14px";
+      let dragged = false;
+      const move = (moveEvent) => {
+        if (Math.abs(moveEvent.clientY - startY) > 4) dragged = true;
+        if (moveEvent.pointerId !== pointerId) return;
+        panelPosition = Math.min(Math.max(0, originTop + moveEvent.clientY - startY), Math.max(0, innerHeight - panel.offsetHeight));
+        applyPanelPosition();
+      };
+      const finish = (finishEvent) => {
+        if (finishEvent.pointerId !== pointerId) return;
+        handle.style.cursor = "grab";
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", finish);
+        window.removeEventListener("pointercancel", finish);
+        if (dragged) handle.dataset.museToolsDragged = "1";
+        safeStorageSet({ museToolsWakePanelRightTopV2: panelPosition });
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", finish);
+      window.addEventListener("pointercancel", finish);
+      event.preventDefault();
+    });
+  }
+
+  function chatRoot() {
+    const selectors = ["main", "[role='main']", "#chat", "[class*='conversation']", "[class*='chat']"];
+    for (const selector of selectors) {
+      const candidates = [...document.querySelectorAll(selector)].filter(isVisible);
+      const candidate = candidates.find((element) => element.querySelector("textarea,[contenteditable='true'],[role='textbox']"));
+      if (candidate) return candidate;
+    }
+    return document.body;
+  }
+
+  function findInput() {
+    const fields = [...document.querySelectorAll("textarea,[contenteditable='true'],[role='textbox'],input:not([type='button']):not([type='submit'])")].filter((field) => {
+      if (!isVisible(field) || field.disabled || field.getAttribute("aria-disabled") === "true") return false;
+      const details = [field.type, field.name, field.id, field.placeholder, field.getAttribute("aria-label"), field.getAttribute("data-testid")].join(" ").toLowerCase();
+      return field.type !== "search" && !/(search|검색|query|찾기)/i.test(details);
+    });
+    const scored = fields.map((field) => {
+      const details = [field.name, field.id, field.placeholder, field.getAttribute("aria-label"), field.getAttribute("data-testid")].join(" ").toLowerCase();
+      const rect = field.getBoundingClientRect();
+      let score = 0;
+      if (field instanceof HTMLTextAreaElement || field.isContentEditable || field.getAttribute("role") === "textbox") score += 35;
+      if (/(message|chat|메시지|대화|reply|답장|compose)/i.test(details)) score += 45;
+      if (field instanceof HTMLInputElement && !/(message|chat|메시지|대화|reply|답장|compose)/i.test(details)) score -= 30;
+      if (rect.top + rect.height / 2 > innerHeight * 0.55) score += 55;
+      if (rect.width > innerWidth * 0.3) score += 15;
+      if (field.closest("form")) score += 10;
+      return { field, score };
+    }).sort((a, b) => b.score - a.score);
+    return scored[0]?.score >= 60 ? scored[0].field : null;
+  }
+
+  function findSendButton(field) {
+    const scopes = [field?.closest("form"), chatRoot(), field?.parentElement, field?.parentElement?.parentElement].filter(Boolean);
+    const buttons = [...new Set(scopes.flatMap((scope) => [...scope.querySelectorAll("button,[role='button'],input[type='submit']")]))]
+      .filter((button) => isVisible(button) && button !== field && !button.contains(field));
+    const fieldRect = field.getBoundingClientRect();
+    const fieldCenterY = fieldRect.top + fieldRect.height / 2;
+    const form = field.closest("form");
+    const ranked = buttons.map((button) => {
+      const label = clean([button.innerText, button.textContent, button.getAttribute("aria-label"), button.value, button.title].join(" ")).toLowerCase();
+      const rect = button.getBoundingClientRect();
+      const centerY = rect.top + rect.height / 2;
+      const verticalDistance = Math.abs(centerY - fieldCenterY);
+      const horizontalDistance = Math.max(0, fieldRect.right - rect.right, rect.left - fieldRect.right);
+      let commonDepth = 99;
+      let node = field.parentElement;
+      for (let depth = 0; node && depth < 8; depth += 1, node = node.parentElement) {
+        if (node.contains(button)) {
+          commonDepth = depth;
+          break;
+        }
+      }
+      const excluded = /(mic|microphone|voice|audio|record|dictat|마이크|음성|녹음)/i.test(label);
+      const explicit = /^(send|submit|전송|보내기|메시지 보내기)(?:\s|$)/i.test(label);
+      const nearComposer = verticalDistance <= Math.max(80, fieldRect.height + 40) && rect.right >= fieldRect.left - 40;
+      return { button, excluded, explicit, nearComposer, commonDepth, verticalDistance, horizontalDistance, sameForm: Boolean(form && button.closest("form") === form) };
+    }).filter((item) => !item.excluded && (item.explicit || item.nearComposer));
+    ranked.sort((a, b) => Number(b.sameForm) - Number(a.sameForm)
+      || a.commonDepth - b.commonDepth
+      || Number(b.explicit) - Number(a.explicit)
+      || a.verticalDistance - b.verticalDistance
+      || a.horizontalDistance - b.horizontalDistance);
+    return ranked[0]?.button || null;
+  }
+
+  async function waitForSendButton(field, timeoutMs = 1500) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const button = findSendButton(field);
+      if (button && !button.disabled && button.getAttribute("aria-disabled") !== "true") return button;
+      await new Promise((resolve) => setTimeout(resolve, 75));
+    }
+    return findSendButton(field);
+  }
+
+  function ensurePanel() {
+    const existing = document.querySelectorAll("#mainmuse-nudge-panel");
+    if (existing.length > 1) [...existing].slice(1).forEach((node) => node.remove());
+    if (existing.length === 1) { panel = existing[0]; return; }
+    if (panel?.isConnected) return;
+    panel = document.createElement("aside");
+    panel.id = "mainmuse-nudge-panel";
+    panel.style.cssText = "position:fixed;right:14px;bottom:250px;z-index:2147483647;width:340px;max-width:min(340px,calc(100vw - 28px));max-height:230px;overflow:auto;padding:9px 11px;border:1px solid #665b74;border-radius:10px;background:rgba(30,27,34,.94);color:#f4eff9;font:12px/1.4 system-ui,sans-serif;box-shadow:0 3px 14px #0005;pointer-events:auto";
+    document.documentElement.appendChild(panel);
+    applyPanelPosition();
+    renderPanel();
+  }
+
+
+  function createSwitch(label, on, title, onClick) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.setAttribute("role", "switch");
+    row.setAttribute("aria-checked", String(Boolean(on)));
+    row.title = title;
+    row.style.cssText = "display:flex;align-items:center;gap:7px;width:100%;padding:3px 2px;border:0;background:transparent;color:#fff;font:11px system-ui,sans-serif;cursor:pointer;text-align:left";
+    const text = document.createElement("span");
+    text.style.cssText = "flex:1;min-width:0";
+    text.textContent = label;
+    const track = document.createElement("span");
+    track.style.cssText = `position:relative;flex:none;width:36px;height:20px;border-radius:999px;background:${on ? "#7b5ea7" : "#4a4a4a"};transition:background .15s`;
+    const knob = document.createElement("span");
+    knob.style.cssText = `position:absolute;top:2px;${on ? "right:2px" : "left:2px"};width:16px;height:16px;border-radius:50%;background:#fff`;
+    track.appendChild(knob);
+    row.append(text, track);
+    row.addEventListener("click", onClick);
+    return row;
+  }
+
+  function renderPanel() {
+    if (!panel?.isConnected) return;
+    const modeFor = (profile) => {
+      const config = settings[profile];
+      if (globalPaused) return "전체 일시정지";
+      if (profile === "main" && !config.room) return "채팅 고정 필요";
+      if (profile === "general" && !config.rooms.length) return "채팅 고정 필요";
+      if (!profileHasRoom(profile)) return profile === "general" ? `${config.rooms.length}개 채팅 깨우기 중` : "다른 채팅에 고정됨";
+      if (!config.enabled) return "꺼짐";
+      return awaitingMuseReply[profile] ? "뮤즈 답변 대기" : "깨우기 중";
+    };
+    panel.replaceChildren();
+    panel.style.display = "none"; panel.style.width = wakePanelCollapsed ? "44px" : "340px";
+    panel.style.maxHeight = wakePanelCollapsed ? "44px" : "70vh";
+    panel.style.padding = wakePanelCollapsed ? "2px" : "9px 11px";
+    panel.style.borderRadius = wakePanelCollapsed ? "999px" : "10px";
+    panel.style.overflow = wakePanelCollapsed ? "hidden" : "auto";
+    if (wakePanelCollapsed) {
+      const expand = document.createElement("button");
+      expand.type = "button";
+      expand.textContent = globalPaused ? "멈춤" : "뮤즈";
+      expand.title = `${globalPaused ? "Muse 자동화 일시정지" : "뮤즈 깨우기 상태"} · 눌러 펼치기`;
+      expand.setAttribute("aria-label", expand.title);
+      expand.style.cssText = `width:40px;height:40px;border:0;border-radius:50%;background:${globalPaused ? "#3a3a3a" : "#4b3a58"};color:#fff;font:11px system-ui,sans-serif;cursor:pointer`;
+      expand.title = "깨우기 상태 (설정은 확장 프로그램 팝업)";
+      makeDraggable(expand);
+      expand.title += " · 끌어서 위아래로 이동";
+      panel.appendChild(expand);
+      if (Number.isFinite(panelPosition)) applyPanelPosition();
+      return;
+    }
+    const header = document.createElement("div");
+    header.style.cssText = "display:flex;align-items:center;gap:6px";
+    const title = document.createElement("div");
+    title.style.cssText = "flex:1;min-width:0";
+    title.textContent = "⋮⋮ 뮤즈 깨우기 상태";
+    makeDraggable(title);
+    const collapse = document.createElement("button");
+    collapse.type = "button";
+    collapse.textContent = "−";
+    collapse.title = "작은 아이콘으로 접기";
+    collapse.style.cssText = "border:1px solid #756780;border-radius:5px;background:#332d38;color:#fff;width:24px;height:22px;cursor:pointer";
+    collapse.addEventListener("click", () => setWakePanelCollapsed(true));
+    header.append(title, collapse);
+    panel.appendChild(header);
+    panel.appendChild(createSwitch("전체 자동화", !globalPaused, "현재 Chrome 프로필의 메인·일반 깨우기와 자동 수락을 함께 멈추거나 다시 켭니다.", () => safeStorageSet({ museToolsGlobalPaused: !globalPaused })));
+    panel.appendChild(createProfilePanelLine("main", modeFor("main")));
+    panel.appendChild(createProfilePanelLine("general", modeFor("general")));
+    if (panelNotice) {
+      const notice = document.createElement("div");
+      notice.style.cssText = "margin-top:5px;color:#ffd6a0";
+      notice.textContent = panelNotice;
+      panel.appendChild(notice);
+    }
+    if (Number.isFinite(panelPosition)) applyPanelPosition();
+  }
+
+  function createMonitorButton(profile) {
+    const sw = createSwitch("깨우기", settings[profile].enabled, `${profile === "main" ? "메인뮤즈" : "일반 뮤즈"} 자동 깨우기를 켜거나 끕니다.`, () => {
+      safeStorageSet({ [enabledStorageKey(profile)]: !settings[profile].enabled });
+    });
+    sw.style.width = "auto";
+    return sw;
+  }
+
+  function createProfilePanelLine(profile, mode) {
+    const line = document.createElement("div");
+    line.style.cssText = "display:flex;flex-direction:column;gap:4px;margin-top:6px";
+    const label = document.createElement("div");
+    label.style.cssText = "font-weight:600";
+    label.textContent = `${profile === "main" ? "메인뮤즈" : "일반 뮤즈"} · ${mode}`;
+    const status = document.createElement("div");
+    status.style.cssText = "font-size:10px;opacity:.78;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+    countdownNodes[profile] = status;
+    const controls = document.createElement("div");
+    controls.style.cssText = "display:flex;align-items:center;gap:5px";
+    const interval = document.createElement("input");
+    interval.type = "number";
+    interval.min = "1";
+    interval.max = "240";
+    interval.step = "1";
+    interval.value = String(settings[profile].idleMinutes);
+    interval.title = "뮤즈 답변이 없을 때 다시 깨우기까지 기다릴 시간(분)";
+    interval.setAttribute("aria-label", `${profile === "main" ? "메인뮤즈" : "일반 뮤즈"} 주기(분)`);
+    interval.style.cssText = "box-sizing:border-box;width:42px;padding:3px 2px;border:1px solid #756780;border-radius:5px;background:#29252e;color:#fff;font:11px system-ui,sans-serif";
+    interval.addEventListener("change", () => {
+      const minutes = Math.min(240, Math.max(1, Math.floor(Number(interval.value) || DEFAULT_IDLE_MINUTES)));
+      interval.value = String(minutes);
+      const key = profile === "main" ? "mainMuseIdleMinutes" : "generalMuseIdleMinutes";
+      safeStorageSet({ [key]: minutes });
+    });
+    const unit = document.createElement("span");
+    unit.textContent = "분마다";
+    unit.style.cssText = "font-size:10px;opacity:.8;margin-right:auto";
+    controls.append(interval, unit, createMonitorButton(profile), createWakeButton(profile));
+    const message = document.createElement("textarea");
+    message.rows = 2;
+    message.maxLength = 10000;
+    message.value = settings[profile].message;
+    message.title = `${profile === "main" ? "메인뮤즈" : "일반 뮤즈"} 깨우기 문구`;
+    message.setAttribute("aria-label", message.title);
+    message.style.cssText = "box-sizing:border-box;width:100%;padding:4px 6px;border:1px solid #756780;border-radius:5px;background:#29252e;color:#fff;font:11px system-ui,sans-serif;resize:vertical";
+    message.addEventListener("change", () => {
+      const key = profile === "main" ? "mainMuseNudgeMessage" : "generalMuseNudgeMessage";
+      safeStorageSet({ [key]: message.value.trim() });
+    });
+    const pinStatus = document.createElement("div");
+    pinStatus.style.cssText = "font-size:10px;opacity:.78";
+    pinStatus.textContent = profileHasRoom(profile) ? "이 채팅 깨우기 중" : "다른 채팅 깨우기 중";
+    line.append(label, status, controls, message, pinStatus);
+    updateCountdowns();
+    return line;
+  }
+
+  function createWakeButton(profile) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "지금 깨우기";
+    button.disabled = !profileHasRoom(profile) || sending;
+    button.title = button.disabled ? "해당 프로필에 고정한 Muse 채팅을 열어 주세요." : "설정된 문구를 지금 채팅에 보냅니다.";
+    button.style.cssText = "flex:none;padding:3px 7px;border:1px solid #89749b;border-radius:6px;background:#4b3a58;color:#fff;font:11px system-ui,sans-serif;cursor:pointer";
+    if (button.disabled) button.style.opacity = ".55";
+    button.addEventListener("click", () => wakeNow(profile));
+    return button;
+  }
+
+  async function wakeNow(profile) {
+    if (!clean(settings[profile].message)) {
+      panelNotice = "메시지가 비어 있어 깨우지 않습니다.";
+      renderPanel();
+      return;
+    }
+    if (!profileHasRoom(profile)) {
+      panelNotice = "해당 뮤즈 채팅을 열고 다시 눌러 주세요.";
+      renderPanel();
+      return;
+    }
+    if (sending) return;
+    panelNotice = "메시지를 보내는 중…";
+    renderPanel();
+    let result;
+    try {
+      result = await sendConfiguredMessage(profile);
+    } catch {
+      awaitingMuseReply[profile] = false;
+      setCycleAt(profile);
+      panelNotice = "전송 중 오류가 났어요. 자동 전송은 다음 주기에 다시 시도합니다.";
+      setLastResult(profile, "전송 오류 · 다음 주기에 재시도");
+      renderPanel();
+      return;
+    }
+    if (result.ok) {
+      awaitingMuseReply[profile] = true;
+      setCycleAt(profile);
+      panelNotice = result.warning || "";
+      setLastResult(profile, "전송 완료 · 답변 대기");
+      recordAndRender(profile);
+    } else {
+      awaitingMuseReply[profile] = false;
+      setCycleAt(profile);
+      panelNotice = result.error;
+      setLastResult(profile, "전송 실패 · 다음 주기에 재시도");
+      renderPanel();
+    }
+  }
+
+  function recordAndRender(profile) {
+    const config = settings[profile];
+    const key = profile === "main" ? "mainMuseNudgeHistory" : "generalMuseNudgeHistory";
+    safeStorageSet({ [key]: { at: Date.now(), text: config.message } });
+    if (!lastResults[profile]?.status.startsWith("전송 완료")) setLastResult(profile, "전송 완료 · 답변 대기");
+    renderPanel();
+  }
+
+  function setInputValue(field, text) {
+    field.focus();
+    if (field.isContentEditable || field.getAttribute("role") === "textbox") {
+      field.textContent = text;
+      field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+      return;
+    }
+    const proto = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+    if (setter) setter.call(field, text);
+    else field.value = text;
+    field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function getInputText(field) {
+    return field.isContentEditable || field.getAttribute("role") === "textbox" ? field.textContent || "" : field.value || "";
+  }
+
+  function pressEnter(field) {
+    field.focus();
+    for (const type of ["keydown", "keypress", "keyup"]) {
+      field.dispatchEvent(new KeyboardEvent(type, {
+        key: "Enter",
+        code: "Enter",
+        keyCode: 13,
+        which: 13,
+        bubbles: true,
+        cancelable: true
+      }));
+    }
+  }
+
+  function countText(haystack, needle) {
+    if (!needle) return 0;
+    return haystack.split(needle).length - 1;
+  }
+
+  function recordDebug(profile, entry) {
+    debugLog = [...debugLog, { at: Date.now(), profile, room: currentRoomId(), ...entry }].slice(-50);
+    safeStorageSet({ museToolsDebugLog: debugLog });
+  }
+
+  async function sendConfiguredMessage(profile) {
+    if (!clean(settings[profile].message)) return { ok: false, error: "메시지가 비어 있어 깨우지 않습니다." };
+    if (sending || pendingSend[profile]) return { ok: false, error: "이미 메시지를 보내고 있어요. 잠시 뒤 다시 눌러 주세요." };
+    if (!profileHasRoom(profile)) {
+      recordDebug(profile, { action: "blocked", reason: "고정 채팅과 주소 다름" });
+      return { ok: false, error: "고정한 채팅이 아니에요." };
+    }
+    const field = findInput();
+    if (!field) return { ok: false, error: "채팅 입력창을 찾지 못했어요. 이 Muse 화면에서는 입력창 구조를 확인해야 해요." };
+    if (clean(getInputText(field))) {
+      const same = clean(getInputText(field)) === clean(settings[profile].message);
+      recordDebug(profile, { action: "blocked", reason: same ? "같은 문구 이미 입력됨" : "입력창 비어 있지 않음" });
+      return { ok: false, error: "입력창에 이미 문구가 있어요." };
+    }
+    try { await window.__museToolsUsage?.beforeWork(); } catch {}
+    const messageText = clean(settings[profile].message);
+    const priorMessageCount = countText(clean(chatRoot().innerText || ""), messageText);
+    sending = true;
+    pendingSend[profile] = true;
+    try {
+      recordDebug(profile, { action: "input", count: 1 });
+      setInputValue(field, settings[profile].message);
+      const currentButton = await waitForSendButton(field);
+      if (currentButton && !currentButton.disabled && currentButton.getAttribute("aria-disabled") !== "true") {
+        currentButton.focus({ preventScroll: true });
+        currentButton.click();
+      } else {
+        const form = field.closest("form");
+        if (form?.requestSubmit) form.requestSubmit();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      const sentOnce = () => countText(clean(chatRoot().innerText || ""), messageText) > priorMessageCount;
+      const messageStillInInput = () => clean(getInputText(field)) === messageText;
+      if (messageStillInInput() && !sentOnce()) {
+        const form = field.closest("form");
+        if (form?.requestSubmit && currentButton && !currentButton.disabled && currentButton.getAttribute("aria-disabled") !== "true") {
+          try {
+            if (currentButton instanceof HTMLButtonElement && currentButton.type === "submit") form.requestSubmit(currentButton);
+            else if (currentButton instanceof HTMLInputElement && currentButton.type === "submit") form.requestSubmit(currentButton);
+            else form.requestSubmit();
+            await new Promise((resolve) => setTimeout(resolve, 700));
+          } catch {
+            // The site's button may not be a native form submitter; Enter remains the last fallback.
+          }
+        }
+      }
+      if (messageStillInInput() && !sentOnce()) {
+        pressEnter(field);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      if (messageStillInInput() && !sentOnce()) {
+        recordDebug(profile, { action: "send_unconfirmed" });
+        return { ok: false, error: "문구는 입력했지만 전송되지 않았어요. 전송 버튼을 확인하거나 Enter 전송을 허용하는지 확인해 주세요." };
+      }
+      recordDebug(profile, { action: "send_confirmed" });
+      return { ok: true };
+    } finally {
+      sending = false;
+      pendingSend[profile] = false;
+    }
+  }
+
+  async function nudge(profile) {
+    const config = settings[profile];
+    if (!clean(config.message)) return;
+    if (!isEnabled(profile) || sending || Date.now() - lastCycleAt[profile] < config.idleMinutes * 60_000) return;
+    let result;
+    try {
+      result = await sendConfiguredMessage(profile);
+    } catch {
+      awaitingMuseReply[profile] = false;
+      setCycleAt(profile);
+      panelNotice = `${profile === "main" ? "메인뮤즈" : "일반 뮤즈"} 전송 오류. 설정한 다음 주기에 다시 시도합니다.`;
+      setLastResult(profile, "전송 오류 · 다음 주기에 재시도");
+      recordAndRender(profile);
+      return;
+    }
+    if (result.ok) {
+      awaitingMuseReply[profile] = true;
+      setCycleAt(profile);
+      panelNotice = result.warning || "";
+      setLastResult(profile, "전송 완료 · 답변 대기");
+      recordAndRender(profile);
+    } else {
+      awaitingMuseReply[profile] = false;
+      setCycleAt(profile);
+      panelNotice = `${profile === "main" ? "메인뮤즈" : "일반 뮤즈"} 전송 실패: ${result.error}`;
+      setLastResult(profile, "전송 실패 · 다음 주기에 재시도");
+      renderPanel();
+    }
+  }
+
+  const loadedAt = Date.now();
+  function scheduleScan() {
+    if (scanTimer) return;
+    scanTimer = setTimeout(() => {
+      scanTimer = null;
+      const signature = getLatestMuseReplySignature();
+      if (signature) recordMuseReply(signature);
+      if (Date.now() - loadedAt < 90000) return;
+      nudge("main");
+      nudge("general");
+    }, 1000);
+  }
+
+  function startObserver() {
+    observer?.disconnect();
+    observer = new MutationObserver(() => {
+      scheduleScan();
+    });
+    observer.observe(chatRoot(), { childList: true, subtree: true, characterData: true });
+  }
+
+  safeStorageGet({
+    mainMuseNudgeEnabled: false,
+    mainMuseIdleMinutes: DEFAULT_IDLE_MINUTES,
+    mainMuseNudgeMessage: DEFAULT_MAIN_MESSAGE,
+    mainMuseNudgeRoom: "",
+    museToolsGlobalPaused: false,
+    generalMuseNudgeEnabled: false,
+    generalMuseIdleMinutes: DEFAULT_IDLE_MINUTES,
+    generalMuseNudgeMessage: DEFAULT_GENERAL_MESSAGE,
+    generalMuseNudgeRooms: [],
+    generalMuseNudgeRoom: "",
+    museToolsWakePanelRightTopV2: null,
+    museToolsMainPinManualUnpin: false
+  }, (stored) => {
+    settings = {
+      main: { enabled: Boolean(stored.mainMuseNudgeEnabled), idleMinutes: Math.max(1, Number(stored.mainMuseIdleMinutes) || DEFAULT_IDLE_MINUTES), message: stored.mainMuseNudgeMessage || "", room: stored.mainMuseNudgeRoom || "" },
+      general: { enabled: Boolean(stored.generalMuseNudgeEnabled), idleMinutes: Math.max(1, Number(stored.generalMuseIdleMinutes) || DEFAULT_IDLE_MINUTES), message: stored.generalMuseNudgeMessage || "", rooms: Array.isArray(stored.generalMuseNudgeRooms) && stored.generalMuseNudgeRooms.length ? stored.generalMuseNudgeRooms : (stored.generalMuseNudgeRoom ? [stored.generalMuseNudgeRoom] : []) }
+    };
+    globalPaused = Boolean(stored.museToolsGlobalPaused);
+    if (!settings.main.room && !settings.general.rooms.length && !stored.museToolsMainPinManualUnpin) {
+      settings.main.room = currentRoomId();
+      safeStorageSet({ mainMuseNudgeRoom: settings.main.room });
+    }
+    restoreCycleState();
+    panelPosition = stored.museToolsWakePanelRightTopV2;
+    ensurePanel();
+    startObserver();
+    setInterval(scheduleScan, 5000);
+    setInterval(updateCountdowns, 1000);
+  });
+
+  safeOnChanged((changes, area) => {
+    if (area !== "local") return;
+    if (changes.museToolsGlobalPaused) globalPaused = Boolean(changes.museToolsGlobalPaused.newValue);
+    if (changes.mainMuseNudgeEnabled) settings.main.enabled = Boolean(changes.mainMuseNudgeEnabled.newValue);
+    if (changes.mainMuseIdleMinutes) settings.main.idleMinutes = Math.max(1, Number(changes.mainMuseIdleMinutes.newValue) || DEFAULT_IDLE_MINUTES);
+    if (changes.mainMuseNudgeMessage) settings.main.message = changes.mainMuseNudgeMessage.newValue || "";
+    if (changes.mainMuseNudgeRoom) settings.main.room = changes.mainMuseNudgeRoom.newValue || "";
+    if (changes.generalMuseNudgeEnabled) settings.general.enabled = Boolean(changes.generalMuseNudgeEnabled.newValue);
+    if (changes.generalMuseIdleMinutes) settings.general.idleMinutes = Math.max(1, Number(changes.generalMuseIdleMinutes.newValue) || DEFAULT_IDLE_MINUTES);
+    if (changes.generalMuseNudgeMessage) settings.general.message = changes.generalMuseNudgeMessage.newValue || "";
+    if (changes.generalMuseNudgeRooms) settings.general.rooms = Array.isArray(changes.generalMuseNudgeRooms.newValue) ? changes.generalMuseNudgeRooms.newValue : [];
+    if (changes.generalMuseNudgeRoom && !changes.generalMuseNudgeRooms) settings.general.rooms = changes.generalMuseNudgeRoom.newValue ? [changes.generalMuseNudgeRoom.newValue] : [];
+    if (changes.museToolsWakePanelRightTopV2) panelPosition = changes.museToolsWakePanelRightTopV2.newValue;
+    renderPanel();
+    updateCountdowns();
+    scheduleScan();
+  });
+
+  safeOnMessage((request, _sender, sendResponse) => {
+    if (request?.type === "muse-tools-wake-check") { scheduleScan(); return; }
+    if (request?.type === "getCurrentMuseRoom" || request?.type === "getMainMuseRoom") {
+      sendResponse({ roomId: currentRoomId() });
+      return true;
+    }
+    if (request?.type === "testMuseNudge" || request?.type === "testMainMuseNudge") {
+      const profile = request?.profile === "general" ? "general" : "main";
+      const config = settings[profile];
+      if (!profileHasRoom(profile)) {
+        sendResponse({ ok: false, error: "확장 프로그램 팝업에서 채팅을 고정해 주세요." });
+        return true;
+      }
+      sendConfiguredMessage(profile).then((result) => {
+        setCycleAt(profile);
+        if (result.ok) {
+          awaitingMuseReply[profile] = true;
+          panelNotice = result.warning || "";
+          recordAndRender(profile);
+        } else {
+          awaitingMuseReply[profile] = false;
+          panelNotice = result.error;
+          renderPanel();
+        }
+        sendResponse(result);
+      }).catch(() => {
+        awaitingMuseReply[profile] = false;
+        setCycleAt(profile);
+        sendResponse({ ok: false, error: "전송 중 오류가 났어요. 다음 설정 주기에 다시 시도합니다." });
+      });
+      return true;
+    }
+    return false;
+  });
+})();
+
+(() => { if (window.__museToolsReconnect) return; window.__museToolsReconnect = true; setInterval(() => { try { const r = chrome.runtime.sendMessage({ type: "muse-tools-ping" }, () => { try { void chrome.runtime.lastError; } catch {} }); if (r && r.catch) r.catch(() => {}); } catch {} }, 20000); })();
+
+  }
+})();

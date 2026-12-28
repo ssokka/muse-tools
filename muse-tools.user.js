@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.15
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.15 확장 프로그램 Tampermonkey판)
+// @version      1.130.16
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.16 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -16,6 +16,7 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand
 // @grant        GM_info
+// @grant        GM_addElement
 // @connect      muse.ai
 // @connect      raw.githubusercontent.com
 // @connect      100.90.0.1
@@ -26,7 +27,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.15 Tampermonkey판
+ * muse-tools 1.130.16 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -61,7 +62,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.15";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.16";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -133,6 +134,8 @@
     if (window.__museToolsHotApply?.version === SCRIPT_VERSION) delete window.__museToolsHotApply;
   };
   window.__museToolsTampermonkey = { version: SCRIPT_VERSION, teardown: teardownInstance };
+  // GM 기능 다리는 window에 상시 걸어 두지 않는다. 새 버전 적용 순간에만
+  // runScriptCode가 걸고, 새 코드 앞부분이 받아 간 직후 지운다(아래 참조).
 
   // ---- 저장소 (chrome.storage.local) ----
   const changeListeners = new Set();
@@ -282,7 +285,9 @@
 
   // ---- 새 버전 새로고침 없이 적용 ----
   // 자동 업데이트 확인에서 신규 버전이 높으면 GitHub 원본 muse-tools.user.js를 받아
-  // 문법·버전을 먼저 검사한 뒤 실행한다. 새 코드가 시작하면서 옛 인스턴스의
+  // 버전을 확인한 뒤 GM_addElement script 태그로 실행한다. 문법 오류가 있으면
+  // script 태그 자체가 실행되지 않아 옛 인스턴스가 그대로 남고, 그 실패 이유를
+  // 최근 기록에 남긴다. 새 코드가 시작하면서 옛 인스턴스의
   // 화면·타이머·관찰자·리스너를 정리하므로 새로고침 없이 바로 적용된다.
   // 받기·검사·실행이 실패하면 기존 인스턴스를 그대로 두고, 실행 도중 실패하면
   // 설치된 원본(GM_info.scriptSource)이 있을 때 그것으로 되돌린다.
@@ -298,22 +303,65 @@
       await storageSet({ museToolsApprovalHistory: [...history, { at: Date.now(), text }].slice(-50) });
     } catch {}
   };
-  const makeScriptRunner = (code) => new Function(
-    "GM_getValue", "GM_setValue", "GM_deleteValue", "GM_listValues",
-    "GM_addValueChangeListener", "GM_removeValueChangeListener",
-    "GM_xmlhttpRequest", "GM_registerMenuCommand",
-    "GM_unregisterMenuCommand", "GM_info", code);
-  const runScriptCode = (code) => makeScriptRunner(code)(
-    typeof GM_getValue === "function" ? GM_getValue : undefined,
-    typeof GM_setValue === "function" ? GM_setValue : undefined,
-    typeof GM_deleteValue === "function" ? GM_deleteValue : undefined,
-    typeof GM_listValues === "function" ? GM_listValues : undefined,
-    typeof GM_addValueChangeListener === "function" ? GM_addValueChangeListener : undefined,
-    typeof GM_removeValueChangeListener === "function" ? GM_removeValueChangeListener : undefined,
-    typeof GM_xmlhttpRequest === "function" ? GM_xmlhttpRequest : undefined,
-    typeof GM_registerMenuCommand === "function" ? GM_registerMenuCommand : undefined,
-    typeof GM_unregisterMenuCommand === "function" ? GM_unregisterMenuCommand : undefined,
-    typeof GM_info !== "undefined" ? GM_info : undefined);
+  // 적용은 GM_addElement script 태그로 한다. 새 코드는 페이지 맥락이라 GM_*를
+  // 직접 받지 못하므로, 적용 순간에만 window에 GM 다리를 걸어 새 코드 앞부분이
+  // 받아 선언하게 하고, 받아 간 직후 다리를 지운다. 상시 노출은 하지 않는다.
+  const buildGmBridge = () => ({
+    GM_getValue: typeof GM_getValue === "function" ? GM_getValue : undefined,
+    GM_setValue: typeof GM_setValue === "function" ? GM_setValue : undefined,
+    GM_deleteValue: typeof GM_deleteValue === "function" ? GM_deleteValue : undefined,
+    GM_listValues: typeof GM_listValues === "function" ? GM_listValues : undefined,
+    GM_addValueChangeListener: typeof GM_addValueChangeListener === "function" ? GM_addValueChangeListener : undefined,
+    GM_removeValueChangeListener: typeof GM_removeValueChangeListener === "function" ? GM_removeValueChangeListener : undefined,
+    GM_xmlhttpRequest: typeof GM_xmlhttpRequest === "function" ? GM_xmlhttpRequest : undefined,
+    GM_registerMenuCommand: typeof GM_registerMenuCommand === "function" ? GM_registerMenuCommand : undefined,
+    GM_unregisterMenuCommand: typeof GM_unregisterMenuCommand === "function" ? GM_unregisterMenuCommand : undefined,
+    GM_addElement: typeof GM_addElement === "function" ? GM_addElement : undefined,
+    GM_info: typeof GM_info !== "undefined" ? GM_info : undefined
+  });
+  const GM_BRIDGE_PRELUDE = [
+    "const __gmBridge = window.__museToolsGmBridge || {};",
+    "delete window.__museToolsGmBridge;",
+    "const GM_getValue = __gmBridge.GM_getValue;",
+    "const GM_setValue = __gmBridge.GM_setValue;",
+    "const GM_deleteValue = __gmBridge.GM_deleteValue;",
+    "const GM_listValues = __gmBridge.GM_listValues;",
+    "const GM_addValueChangeListener = __gmBridge.GM_addValueChangeListener;",
+    "const GM_removeValueChangeListener = __gmBridge.GM_removeValueChangeListener;",
+    "const GM_xmlhttpRequest = __gmBridge.GM_xmlhttpRequest;",
+    "const GM_registerMenuCommand = __gmBridge.GM_registerMenuCommand;",
+    "const GM_unregisterMenuCommand = __gmBridge.GM_unregisterMenuCommand;",
+    "const GM_addElement = __gmBridge.GM_addElement;",
+    "const GM_info = __gmBridge.GM_info;",
+    ""
+  ].join("\n");
+  // script 태그를 넣는 순간에만 GM 다리를 걸고, 실행이 끝나면(문법 오류로
+  // 실행되지 않은 경우 포함) 바로 지운다. script 실행 중 난 오류(문법 오류
+  // 포함)는 window error로 잡아 돌려준다. 오류가 없으면 null이다.
+  const runScriptCode = (code) => {
+    const textContent = GM_BRIDGE_PRELUDE + code;
+    let scriptEl = null;
+    let capturedError = null;
+    const onScriptError = (event) => {
+      if (!capturedError) capturedError = event?.error || new Error(event?.message || "script 실행 오류");
+    };
+    window.addEventListener("error", onScriptError, true);
+    window.__museToolsGmBridge = buildGmBridge();
+    try {
+      if (typeof GM_addElement === "function") {
+        scriptEl = GM_addElement("script", { textContent });
+      } else {
+        scriptEl = document.createElement("script");
+        scriptEl.textContent = textContent;
+        (document.head || document.documentElement).appendChild(scriptEl);
+      }
+    } finally {
+      delete window.__museToolsGmBridge;
+      window.removeEventListener("error", onScriptError, true);
+      try { scriptEl?.remove?.(); } catch {}
+    }
+    return capturedError;
+  };
   const hotApply = async (prefetchedCode = "", prefetchedVersion = "") => {
     if (hotApplyingVersion || tornDown) return false;
     try {
@@ -330,24 +378,46 @@
       if (!code.includes("__museToolsTampermonkey") || !code.includes("뮤즈 도구 설정")) {
         await recordHotFailure(`새 버전 ${version} 파일 내용 검사 실패`); return false;
       }
-      try { makeScriptRunner(code); } catch (e) {
-        await recordHotFailure(`새 버전 ${version} 문법 검사 실패: ${e?.name || "Error"}: ${e?.message || e}`); return false;
-      }
       hotApplyingVersion = version;
       window.__museToolsHotVersion = version;
+      // 문법 검사를 따로 하지 않는다. 문법 오류가 있으면 script 태그가 아예
+      // 실행되지 않아 옛 인스턴스가 그대로 남고, 그 오류를 여기서 받아
+      // 실패 이유로 기록한다.
+      let runError = null;
       try {
-        runScriptCode(code);
+        runError = runScriptCode(code);
       } catch (e) {
-        await recordHotFailure(`새 버전 ${version} 실행 실패: ${e?.name || "Error"}: ${e?.message || e}`);
-        window.__museToolsHotVersion = installedVersion;
-        if (ownSource && ownSource !== code) {
-          window.__museToolsHotForce = true;
-          try { runScriptCode(ownSource); } catch {}
+        runError = e;
+      }
+      // script 태그 실행이 끝날 때까지 잠깐 기다리며 적용 뒤 버전을 확인한다.
+      // 실행 오류를 이미 받았으면 더 기다리지 않는다.
+      for (let i = 0; i < 50 && !runError && window.__museToolsTampermonkey?.version !== version; i += 1) {
+        await new Promise((r) => nativeSetTimeout(r, 100));
+      }
+      const applied = window.__museToolsTampermonkey?.version === version;
+      if (!applied) {
+        const isSyntaxError = runError
+          && (runError.name === "SyntaxError" || /syntax/i.test(String(runError.message || runError)));
+        if (isSyntaxError) {
+          await recordHotFailure(`새 버전 ${version} 문법 검사 실패: ${runError.name || "SyntaxError"}: ${runError.message || runError}`);
+        } else if (runError) {
+          await recordHotFailure(`새 버전 ${version} 실행 실패: ${runError.name || "Error"}: ${runError.message || runError}`);
+        } else {
+          await recordHotFailure(`새 버전 ${version} 적용 후 실행 버전이 ${window.__museToolsTampermonkey?.version || "없음"}`);
+        }
+        if (!tornDown && window.__museToolsTampermonkey?.version === SCRIPT_VERSION) {
+          // 옛 인스턴스가 그대로 살아 있다. 적용 실패로 표시만 되돌린다.
+          window.__museToolsHotVersion = SCRIPT_VERSION;
+        } else {
+          // 새 코드가 옛 인스턴스를 정리한 뒤 실패했다. 설치 원본으로 되돌린다.
+          window.__museToolsHotVersion = installedVersion;
+          if (ownSource && ownSource !== code) {
+            window.__museToolsHotForce = true;
+            try { runScriptCode(ownSource); } catch {}
+          }
         }
         return false;
       }
-      const applied = window.__museToolsTampermonkey?.version === version;
-      if (!applied) await recordHotFailure(`새 버전 ${version} 적용 후 실행 버전이 ${window.__museToolsTampermonkey?.version || "없음"}`);
       return applied;
     } catch (e) {
       await recordHotFailure(`${e?.name || "Error"}: ${e?.message || e}`);
@@ -1714,13 +1784,47 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       });
       return snapshot;
     };
+    // 삭제 실패는 최근 기록에 이유와 함께 남긴다.
+    const recordUsageDeleteFailure = async (id, res) => {
+      try {
+        const text = `사용량 행 삭제 실패: ${String(id).slice(0, 8)} 이유: ${res?.reason || "연결 실패"}${res?.detail ? " (" + res.detail + ")" : ""}`;
+        const cfg = await safeStorageGet({ museToolsApprovalHistory: [] });
+        const history = cfg?.museToolsApprovalHistory || [];
+        if (history[history.length - 1]?.text === text) return;
+        await safeStorageSet({ museToolsApprovalHistory: [...history, { at: Date.now(), text }].slice(-50) });
+      } catch {}
+    };
     pinRoomButton.addEventListener("click", async () => {
       const snapshot = refreshPinnedRoomRow();
+      const prev = await safeStorageGet({ museToolsUsagePinnedRoomId: "", museToolsUsagePinnedRoomName: "" });
+      const prevId = prev?.museToolsUsagePinnedRoomId || "";
+      if (prevId && prevId !== snapshot.id) {
+        // 이전 고정 ID 행의 이름표를 새 ID로 옮긴 뒤 이전 행을 삭제한다.
+        const names = {};
+        let movedLabel = "";
+        for (const input of namesBox.querySelectorAll("input[data-id]")) {
+          const label = input.value.trim();
+          if (!label) continue;
+          if (input.dataset.id === prevId) movedLabel = label;
+          else names[input.dataset.id] = label;
+        }
+        if (movedLabel && !names[snapshot.id]) names[snapshot.id] = movedLabel;
+        if (movedLabel) {
+          try { await safeSendMessage({ type: "muse-tools-usage-names-post", bases: [namesBase || usageBases()[0]], names }); } catch {}
+        }
+        try {
+          const res = await safeSendMessage({ type: "muse-tools-usage-delete-post", bases: [namesBase || usageBases()[0]], id: prevId });
+          if (!res?.ok) await recordUsageDeleteFailure(prevId, res);
+        } catch (e) { await recordUsageDeleteFailure(prevId, { reason: "연결 실패", detail: e?.message || String(e) }); }
+      }
       await safeStorageSet({ museToolsUsagePinnedRoomId: snapshot.id,
         museToolsUsagePinnedRoomName: snapshot.name === "없음" ? "" : snapshot.name });
       pinRoomButton.textContent = "고정됨";
       pinRoomButton.style.display = "none";
       say("이 방에서만 사용량을 보냅니다.");
+      // 새 ID 고정 뒤에는 바로 사용량을 읽어 보내고 표를 새로고침한다.
+      try { await window.__museToolsUsage?.read?.(true); } catch {}
+      try { await loadNames(); } catch {}
     });
     pinnedRoomRow.append(
       el("span", "flex:none;white-space:nowrap", "방 이름"), usageRoomNameField,
@@ -1816,6 +1920,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           const res = await safeSendMessage({ type: "muse-tools-usage-delete-post", bases: [namesBase || usageBases()[0]], id });
           box.remove();
           if (usageDeleteConfirm === box) usageDeleteConfirm = null;
+          if (!res?.ok) await recordUsageDeleteFailure(id, res);
           say(res?.ok ? "사용량 행을 삭제했습니다." : `사용량 행 삭제에 실패했습니다. 이유: ${res?.reason || "연결 실패"}${res?.detail ? " (" + res.detail + ")" : ""}`);
           if (res?.ok) loadNames();
         } catch {

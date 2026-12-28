@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.12
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.12 확장 프로그램 Tampermonkey판)
+// @version      1.130.14
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.14 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -26,7 +26,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.12 Tampermonkey판
+ * muse-tools 1.130.14 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -37,7 +37,7 @@
  * - chrome.storage.local        -> GM_getValue/GM_setValue (+ GM_addValueChangeListener로 다른 탭 변경 알림)
  * - chrome.runtime.sendMessage  -> 같은 페이지 안 뒷단 리스너로 직접 전달 (응답 콜백·Promise 모두 지원)
  * - chrome.alarms               -> setInterval (깨우기 1분, 자동 업데이트 확인 주기 등)
- * - chrome.tabs                 -> 지금 탭 하나 (조회·메시지·새로고침)
+ * - chrome.tabs                 -> 지금 탭 하나 (조회·메시지, 새로고침은 하지 않음)
  * - chrome.scripting            -> 페이지에서 함수 직접 실행
  * - chrome.permissions          -> GM_xmlhttpRequest의 @connect 허락으로 대체 (항상 허용으로 응답)
  * - chrome.action 클릭          -> Tampermonkey 메뉴 "뮤즈 도구 설정" (톱니바퀴 버튼은 화면에 그대로 있음)
@@ -61,7 +61,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.12";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.14";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -288,6 +288,16 @@
   // 설치된 원본(GM_info.scriptSource)이 있을 때 그것으로 되돌린다.
   const HOT_UPDATE_URL = "https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/muse-tools.user.js";
   let hotApplyingVersion = "";
+  // 자동 업데이트 실패 이유는 최근 기록(승인 기록)에 남긴다. 같은 이유 연속 중복은 한 번만.
+  const recordHotFailure = async (reason) => {
+    try {
+      const text = `자동 업데이트 실패: ${reason}`;
+      const cfg = await storageGet({ museToolsApprovalHistory: [] });
+      const history = cfg.museToolsApprovalHistory || [];
+      if (history[history.length - 1]?.text === text) return;
+      await storageSet({ museToolsApprovalHistory: [...history, { at: Date.now(), text }].slice(-50) });
+    } catch {}
+  };
   const makeScriptRunner = (code) => new Function(
     "GM_getValue", "GM_setValue", "GM_deleteValue", "GM_listValues",
     "GM_addValueChangeListener", "GM_removeValueChangeListener",
@@ -310,19 +320,25 @@
       let code = prefetchedCode;
       if (!code) {
         const res = await gmFetch(`${HOT_UPDATE_URL}?check=${Date.now()}`, { cache: "no-store" });
-        if (!res.ok) return false;
+        if (!res.ok) { await recordHotFailure(`새 버전 파일 받기 실패 (HTTP ${res.status})`); return false; }
         code = await res.text();
       }
       const version = prefetchedVersion || (code.match(/\/\/ @version\s+(\d+\.\d+\.\d+)/) || [])[1] || "";
       // 지금 버전보다 높을 때만 적용한다. 같은 버전 재실행은 중복 실행 방지에서 막힌다.
-      if (!version || compareScriptVersions(version, SCRIPT_VERSION) <= 0) return false;
-      if (!code.includes("__museToolsTampermonkey") || !code.includes("뮤즈 도구 설정")) return false;
-      makeScriptRunner(code); // 실행 전에 문법만 검사한다. 실패하면 기존 그대로 둔다.
+      if (!version) { await recordHotFailure("새 버전 파일에서 버전을 찾지 못함"); return false; }
+      if (compareScriptVersions(version, SCRIPT_VERSION) <= 0) return false;
+      if (!code.includes("__museToolsTampermonkey") || !code.includes("뮤즈 도구 설정")) {
+        await recordHotFailure(`새 버전 ${version} 파일 내용 검사 실패`); return false;
+      }
+      try { makeScriptRunner(code); } catch (e) {
+        await recordHotFailure(`새 버전 ${version} 문법 검사 실패: ${e?.name || "Error"}: ${e?.message || e}`); return false;
+      }
       hotApplyingVersion = version;
       window.__museToolsHotVersion = version;
       try {
         runScriptCode(code);
-      } catch {
+      } catch (e) {
+        await recordHotFailure(`새 버전 ${version} 실행 실패: ${e?.name || "Error"}: ${e?.message || e}`);
         window.__museToolsHotVersion = installedVersion;
         if (ownSource && ownSource !== code) {
           window.__museToolsHotForce = true;
@@ -330,8 +346,11 @@
         }
         return false;
       }
-      return window.__museToolsTampermonkey?.version === version;
-    } catch {
+      const applied = window.__museToolsTampermonkey?.version === version;
+      if (!applied) await recordHotFailure(`새 버전 ${version} 적용 후 실행 버전이 ${window.__museToolsTampermonkey?.version || "없음"}`);
+      return applied;
+    } catch (e) {
+      await recordHotFailure(`${e?.name || "Error"}: ${e?.message || e}`);
       return false;
     } finally {
       hotApplyingVersion = "";
@@ -393,7 +412,9 @@
     tabs: {
       query: async () => [{ id: 1, url: location.href, active: true }],
       sendMessage: (tabId, message, callback) => dispatchMessage(message, callback),
-      reload: async () => { location.reload(); },
+      // 핫 적용이 페이지 안에서 새 코드로 교체하므로 탭 새로고침은 절대 하지 않는다.
+      // (refreshMusePagesOnVersionChange가 불러도 여기서 차단된다.)
+      reload: async () => {},
       onUpdated: { addListener: () => {} }
     },
     scripting: {
@@ -489,12 +510,10 @@ async function refreshMusePagesOnVersionChange(details) {
       await chrome.storage.local.set({ museToolsLoadedVersion: currentVersion });
       return;
     }
-    // 먼저 기록해 뒷단이 다시 깨어나도 같은 버전으로 또 새로고침하지 않는다.
+    // 먼저 기록해 뒷단이 다시 깨어나도 같은 버전으로 또 처리하지 않는다.
     await chrome.storage.local.set({ museToolsLoadedVersion: currentVersion, museToolsVersionRefreshFor: refreshKey });
-    const tabs = await chrome.tabs.query({ url: "https://muse.ai/*" });
-    for (const tab of tabs) {
-      if (tab?.id) { try { await chrome.tabs.reload(tab.id); } catch {} }
-    }
+    // Tampermonkey판은 핫 적용이 페이지 안에서 새 코드로 이미 교체했으므로
+    // 버전이 바뀌어도 페이지를 새로고침하지 않는다. 기록만 남기고 끝낸다.
   } catch {
     // 새로고침 실패가 확장 동작을 막지 않는다.
   } finally {
@@ -569,7 +588,9 @@ function compareVersions(a, b) {
 async function recordAutoUpdate(text) {
   try {
     const cfg = await chrome.storage.local.get({ museToolsApprovalHistory: [] });
-    await chrome.storage.local.set({ museToolsApprovalHistory: [...(cfg.museToolsApprovalHistory || []), { at: Date.now(), text }].slice(-50) });
+    const history = cfg.museToolsApprovalHistory || [];
+    if (history[history.length - 1]?.text === text) return;
+    await chrome.storage.local.set({ museToolsApprovalHistory: [...history, { at: Date.now(), text }].slice(-50) });
   } catch {}
 }
 let autoUpdateRunning = false;
@@ -589,22 +610,26 @@ async function checkAutoUpdate() {
       if (scriptRes.ok) {
         scriptCode = await scriptRes.text();
         version = (scriptCode.match(/\/\/ @version\s+(\d+\.\d+\.\d+)/) || [])[1] || "";
+        if (!version) await recordAutoUpdate("자동 업데이트 실패: GitHub 파일에서 버전을 찾지 못함");
+      } else {
+        await recordAutoUpdate(`자동 업데이트 실패: GitHub 파일 받기 실패 (HTTP ${scriptRes.status})`);
       }
-    } catch {}
+    } catch (e) { await recordAutoUpdate(`자동 업데이트 실패: GitHub 파일 받기 오류: ${e?.name || "Error"}: ${e?.message || e}`); }
     if (!version) {
       const res = await fetch(AUTO_UPDATE_MANIFEST_URL, { cache: "no-store" });
-      if (!res.ok) return;
+      if (!res.ok) { await recordAutoUpdate(`자동 업데이트 실패: manifest 받기 실패 (HTTP ${res.status})`); return; }
       const remoteManifest = await res.json();
       version = (String(remoteManifest?.version || "").match(/^(\d+\.\d+\.\d+)$/) || [])[1];
       scriptCode = "";
     }
-    if (!version) return;
+    if (!version) { await recordAutoUpdate("자동 업데이트 실패: 신규 버전을 확인하지 못함"); return; }
     try { await chrome.storage.local.set({ museToolsAutoUpdateLatestVersion: version }); } catch {}
     // 지금 실행 중인 버전보다 높을 때만 방금 받은 새 코드를 새로고침 없이 바로 적용한다.
     if (compareVersions(version, chrome.runtime.getManifest().version) <= 0) return;
     if (await window.__museToolsHotApply?.(scriptCode, version)) await recordAutoUpdate(`자동 업데이트 적용: ${version}`);
-  } catch {
-    // manifest 확인 실패가 확장 동작을 막지 않는다. 다음 확인 주기에서 다시 본다.
+  } catch (e) {
+    await recordAutoUpdate(`자동 업데이트 실패: ${e?.name || "Error"}: ${e?.message || e}`);
+    // 확인 실패가 확장 동작을 막지 않는다. 다음 확인 주기에서 다시 본다.
   } finally {
     autoUpdateRunning = false;
   }
@@ -1681,7 +1706,10 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       usageRoomIdField.title = snapshot.id;
       safeStorageGet({ museToolsUsagePinnedRoomId: "" }, (stored) => {
         if (pinnedRoomRow.isConnected) {
-          pinRoomButton.textContent = stored?.museToolsUsagePinnedRoomId === snapshot.id ? "고정됨" : "고정";
+          // 현재 방이 고정된 방과 같으면 고정 버튼을 숨기고, 다르면 보인다.
+          const pinned = stored?.museToolsUsagePinnedRoomId === snapshot.id;
+          pinRoomButton.textContent = pinned ? "고정됨" : "고정";
+          pinRoomButton.style.display = pinned ? "none" : "";
         }
       });
       return snapshot;
@@ -1691,6 +1719,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       await safeStorageSet({ museToolsUsagePinnedRoomId: snapshot.id,
         museToolsUsagePinnedRoomName: snapshot.name === "없음" ? "" : snapshot.name });
       pinRoomButton.textContent = "고정됨";
+      pinRoomButton.style.display = "none";
       say("이 방에서만 사용량을 보냅니다.");
     });
     pinnedRoomRow.append(

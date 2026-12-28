@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.11
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.11 확장 프로그램 Tampermonkey판)
+// @version      1.130.12
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.12 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -13,14 +13,11 @@
 // @grant        GM_addValueChangeListener
 // @grant        GM_removeValueChangeListener
 // @grant        GM_xmlhttpRequest
-// @grant        GM_download
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand
 // @grant        GM_info
 // @connect      muse.ai
 // @connect      raw.githubusercontent.com
-// @connect      github.com
-// @connect      codeload.github.com
 // @connect      100.90.0.1
 // @connect      center
 // @connect      *
@@ -29,7 +26,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.11 Tampermonkey판
+ * muse-tools 1.130.12 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -42,14 +39,13 @@
  * - chrome.alarms               -> setInterval (깨우기 1분, 자동 업데이트 확인 주기 등)
  * - chrome.tabs                 -> 지금 탭 하나 (조회·메시지·새로고침)
  * - chrome.scripting            -> 페이지에서 함수 직접 실행
- * - chrome.downloads            -> GM_download (크롬 기본 다운로드 폴더)
  * - chrome.permissions          -> GM_xmlhttpRequest의 @connect 허락으로 대체 (항상 허용으로 응답)
  * - chrome.action 클릭          -> Tampermonkey 메뉴 "뮤즈 도구 설정" (톱니바퀴 버튼은 화면에 그대로 있음)
  * - 뒷단 fetch(사용량 서버·공지·자동 업데이트 확인 등 다른 주소)
  *                               -> GM_xmlhttpRequest (https 페이지에서 http 서버 호출 가능)
  * - 같은 주소(muse.ai) fetch  -> 브라우저 기본 fetch 그대로 (쿠키 포함 사용량 읽기 유지)
  * - 자동 업데이트               -> Tampermonkey @updateURL/@downloadURL (GitHub 원본 주소)
- *                                  + 확장본의 토글·주기·현재/신규/확인 표시와 zip 내려받기도 그대로 유지
+ *                                  + 확장본의 토글·주기·현재/신규/확인 표시도 그대로 유지
  *                                  + 새 버전이 있으면 GitHub 원본 muse-tools.user.js를 받아
  *                                    새로고침 없이 기존 화면·타이머·관찰자를 정리하고 바로 적용
  */
@@ -65,7 +61,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.11";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.12";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -295,7 +291,7 @@
   const makeScriptRunner = (code) => new Function(
     "GM_getValue", "GM_setValue", "GM_deleteValue", "GM_listValues",
     "GM_addValueChangeListener", "GM_removeValueChangeListener",
-    "GM_xmlhttpRequest", "GM_download", "GM_registerMenuCommand",
+    "GM_xmlhttpRequest", "GM_registerMenuCommand",
     "GM_unregisterMenuCommand", "GM_info", code);
   const runScriptCode = (code) => makeScriptRunner(code)(
     typeof GM_getValue === "function" ? GM_getValue : undefined,
@@ -305,7 +301,6 @@
     typeof GM_addValueChangeListener === "function" ? GM_addValueChangeListener : undefined,
     typeof GM_removeValueChangeListener === "function" ? GM_removeValueChangeListener : undefined,
     typeof GM_xmlhttpRequest === "function" ? GM_xmlhttpRequest : undefined,
-    typeof GM_download === "function" ? GM_download : undefined,
     typeof GM_registerMenuCommand === "function" ? GM_registerMenuCommand : undefined,
     typeof GM_unregisterMenuCommand === "function" ? GM_unregisterMenuCommand : undefined,
     typeof GM_info !== "undefined" ? GM_info : undefined);
@@ -404,20 +399,6 @@
     scripting: {
       executeScript: async ({ func, args = [] } = {}) => [{ result: func ? func(...args) : undefined }]
     },
-    downloads: {
-      download: ({ url, filename }) => new Promise((resolve, reject) => {
-        try {
-          GM_download({
-            url,
-            name: filename,
-            saveAs: false,
-            onload: () => resolve(1),
-            onerror: (res) => reject(new Error(res?.error || "다운로드 실패")),
-            ontimeout: () => reject(new Error("다운로드 시간 초과"))
-          });
-        } catch (e) { reject(e); }
-      })
-    },
     permissions: {
       contains: async () => true,
       request: async () => true
@@ -451,7 +432,6 @@ const AUTO_UPDATE_CHECK = "muse-tools-auto-update-check";
 const AUTO_UPDATE_PERIOD_MINUTES = 15; // 확인 주기 기본값 15분, 설정에서 바꾼다
 const AUTO_UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/manifest.json";
 const AUTO_UPDATE_SCRIPT_URL = "https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/muse-tools.user.js";
-const AUTO_UPDATE_ARCHIVE_URL = "https://github.com/ssokka/muse-tools/archive/refs/heads/main.zip";
 
 async function ensureWakeCheck() {
   const alarm = await chrome.alarms.get(WAKE_CHECK);
@@ -567,8 +547,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 // 자동 업데이트: 기본 켜짐. 토글이 켜진 경우에만 확인 주기(기본 15분)마다
 // ssokka/muse-tools 저장소 muse-tools.user.js 파일을 다시 받아 @version을
-// 지금 실행 중인 버전과 비교하고, 신규 버전이 높으면 저장소 main 압축 파일을
-// 같은 버전 한 번만 내려받은 뒤 새로고침 없이 적용한다.
+// 지금 실행 중인 버전과 비교하고, 신규 버전이 높으면 새로고침 없이 적용한다.
 async function ensureAutoUpdateCheck() {
   try {
     const cfg = await chrome.storage.local.get({ museToolsAutoUpdateCheckMinutes: AUTO_UPDATE_PERIOD_MINUTES });
@@ -598,7 +577,7 @@ async function checkAutoUpdate() {
   if (autoUpdateRunning) return;
   autoUpdateRunning = true;
   try {
-    const cfg = await chrome.storage.local.get({ museToolsAutoUpdateEnabled: true, museToolsAutoUpdateDownloadedVersion: "" });
+    const cfg = await chrome.storage.local.get({ museToolsAutoUpdateEnabled: true });
     if (!cfg.museToolsAutoUpdateEnabled) return;
     try { await chrome.storage.local.set({ museToolsAutoUpdateLastCheckAt: Date.now() }); } catch {}
     // 매 확인마다 GitHub 파일을 다시 받아 그 @version으로 비교한다.
@@ -621,23 +600,8 @@ async function checkAutoUpdate() {
     }
     if (!version) return;
     try { await chrome.storage.local.set({ museToolsAutoUpdateLatestVersion: version }); } catch {}
-    // 지금 실행 중인 버전보다 높을 때만 내려받고 적용한다.
+    // 지금 실행 중인 버전보다 높을 때만 방금 받은 새 코드를 새로고침 없이 바로 적용한다.
     if (compareVersions(version, chrome.runtime.getManifest().version) <= 0) return;
-    if (cfg.museToolsAutoUpdateDownloadedVersion === version) {
-      if (await window.__museToolsHotApply?.(scriptCode, version)) await recordAutoUpdate(`자동 업데이트 적용: ${version}`);
-      return;
-    }
-    const filename = `muse-tools-${version}.zip`;
-    // 먼저 기록해 확인이 겹쳐도 같은 버전을 두 번 받지 않는다.
-    await chrome.storage.local.set({ museToolsAutoUpdateDownloadedVersion: version });
-    try {
-      await chrome.downloads.download({ url: AUTO_UPDATE_ARCHIVE_URL, filename, saveAs: false, conflictAction: "uniquify" });
-      await recordAutoUpdate(`자동 업데이트 다운로드: ${filename}`);
-    } catch (e) {
-      await chrome.storage.local.set({ museToolsAutoUpdateDownloadedVersion: "" });
-      await recordAutoUpdate(`자동 업데이트 다운로드 실패: ${filename} (${e?.message || e})`);
-    }
-    // zip 내려받기와 별개로 방금 받은 새 코드를 새로고침 없이 바로 적용한다.
     if (await window.__museToolsHotApply?.(scriptCode, version)) await recordAutoUpdate(`자동 업데이트 적용: ${version}`);
   } catch {
     // manifest 확인 실패가 확장 동작을 막지 않는다. 다음 확인 주기에서 다시 본다.

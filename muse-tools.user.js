@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.19
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.19 확장 프로그램 Tampermonkey판)
+// @version      1.130.20
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.20 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -27,7 +27,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.19 Tampermonkey판
+ * muse-tools 1.130.20 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -62,7 +62,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.19";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.20";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -75,6 +75,22 @@
   if (previousInstance && !window.__museToolsHotForce
       && compareScriptVersions(SCRIPT_VERSION, previousInstance.version || SCRIPT_VERSION) <= 0) return;
   window.__museToolsHotForce = false;
+  // 아이콘 소유권 토큰: 톱니·동그라미·구분선에 소유 인스턴스와 버전을 찍어
+  // 옛·새 인스턴스가 서로 지우고 다시 넣는 싸움을 끝낸다. 새 버전이 이기고,
+  // 같은 버전이면 토큰이 큰 쪽이 이기며, 진 쪽은 아이콘 배치를 중단한다.
+  // 소유 표시가 없는 아이콘은 확장 프로그램본으로 보고 Tampermonkey 쪽이 양보한다.
+  const instanceToken = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  let iconYielded = false;
+  let iconStopped = false;
+  const claimIcon = (el) => {
+    if (el?.dataset) {
+      el.dataset.museToolsOwner = instanceToken;
+      el.dataset.museToolsOwnerVersion = SCRIPT_VERSION;
+      el.dataset.museToolsOwnerAt = String(Date.now());
+    }
+    return el;
+  };
+  window.__museToolsClaimIcon = claimIcon;
   // 새 코드가 실행을 시작하면 옛 인스턴스를 먼저 정리한다. 중복 실행 방지:
   // 같은 버전·낮은 버전은 위에서 돌아가고, 적용 중 표시는 hotApply가 관리한다.
   try { previousInstance?.teardown?.(); } catch {}
@@ -133,10 +149,16 @@
     try { alarms.clear(); } catch {}
     try { changeListeners.clear(); } catch {}
     try {
-      document.querySelectorAll('[id^="muse-tools-"], #mainmuse-nudge-panel').forEach((el) => el.remove());
+      // 내 소유 아이콘과 옛 화면 요소만 지운다. 소유 표시 없는 아이콘은
+      // 확장 프로그램본 것으로 보고 남겨, 서로 지우는 싸움을 만들지 않는다.
+      const iconIds = new Set(["muse-tools-settings-button", "muse-tools-usage-circle", "muse-tools-icon-divider"]);
+      document.querySelectorAll('[id^="muse-tools-"], #mainmuse-nudge-panel').forEach((el) => {
+        if (iconIds.has(el.id) && el.dataset?.museToolsOwner !== instanceToken) return;
+        el.remove();
+      });
     } catch {}
     // 각 기능 블록의 중복 실행 표시를 지워 새 코드가 다시 시작할 수 있게 한다.
-    // __museToolsKeepActive는 blur 차단 리스너가 이미 걸려 있어 그대로 둔다(중복 방지).
+    // blur 차단 리스너는 정리 등록부로 해제하고 표시도 지운다.
     delete window.__museToolsAutoAccept;
     delete window.__museToolsUsage;
     delete window.__museToolsSettings;
@@ -147,6 +169,7 @@
     delete window.__museToolsUsageError;
     if (window.__museToolsTampermonkey?.version === SCRIPT_VERSION) delete window.__museToolsTampermonkey;
     if (window.__museToolsRegisterCleanup) delete window.__museToolsRegisterCleanup;
+    if (window.__museToolsClaimIcon === claimIcon) delete window.__museToolsClaimIcon;
     if (window.__museToolsHotApply?.version === SCRIPT_VERSION) delete window.__museToolsHotApply;
   };
   window.__museToolsTampermonkey = { version: SCRIPT_VERSION, teardown: teardownInstance };
@@ -636,9 +659,16 @@ function keepPageActiveInMainWorld() {
     document.hasFocus = () => true;
     if (!window.__museToolsKeepActive) {
       window.__museToolsKeepActive = true;
-      window.addEventListener("blur", (event) => {
+      const onBlurCapture = (event) => {
         if (event.target === window) event.stopImmediatePropagation();
-      }, true);
+      };
+      window.__museToolsKeepActiveHandler = onBlurCapture;
+      window.addEventListener("blur", onBlurCapture, true);
+      window.__museToolsRegisterCleanup?.(() => {
+        window.removeEventListener("blur", onBlurCapture, true);
+        if (window.__museToolsKeepActiveHandler === onBlurCapture) delete window.__museToolsKeepActiveHandler;
+        delete window.__museToolsKeepActive;
+      });
     }
     window.dispatchEvent(new Event("focus"));
     document.dispatchEvent(new Event("visibilitychange"));
@@ -1282,6 +1312,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const circle = document.createElement("button");
   circle.type = "button";
   circle.id = "muse-tools-usage-circle";
+  window.__museToolsClaimIcon?.(circle);
   circle.textContent = "-";
   circle.title = "사용량 읽기";
   circle.setAttribute("aria-label", "사용량 읽기");
@@ -1454,6 +1485,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
   const gear = document.createElement("button");
   gear.type = "button";
   gear.id = "muse-tools-settings-button";
+  claimIcon(gear);
   gear.title = "뮤즈 도구 설정";
   gear.setAttribute("aria-label", "뮤즈 도구 설정");
   gear.style.cssText = "width:44px;height:44px;border:0;border-radius:50%;background:transparent;color:#eee;display:grid;place-items:center;cursor:pointer;padding:0;z-index:2147483647";
@@ -1461,6 +1493,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
   document.documentElement.appendChild(gear);
   let iconDivider = document.createElement("div");
   iconDivider.id = "muse-tools-icon-divider";
+  claimIcon(iconDivider);
   iconDivider.style.cssText = "width:28px;height:1px;background:#555;margin:4px auto;flex:none";
   let iconDividerCloneSignature = "";
   // 기본 구분선을 그대로 복사해 우리 자리에 쓴다. 색·여백은 직접 정하지 않는다.
@@ -1472,6 +1505,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     const clone = source.cloneNode(true);
     clone.removeAttribute("data-testid");
     clone.id = "muse-tools-icon-divider";
+    claimIcon(clone);
     clone.dataset.museToolsDividerClone = "1";
     if (iconDivider.isConnected) iconDivider.replaceWith(clone);
     iconDivider = clone;
@@ -1506,28 +1540,51 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       || null;
   }
 
-  // 핫 적용 뒤 옛 인스턴스나 확장본이 남긴 같은 id 요소가 다시 나타나도
-  // 설정 버튼·사용량 동그라미·아이콘 구분선은 각각 하나만 남긴다.
-  function dedupeIcons(circle) {
-    const keep = new Map([
+  // 아이콘 소유권 판정: 소유 표시 없는 아이콘(확장 프로그램본)이 있으면
+  // Tampermonkey 쪽이 양보하고, 더 새 버전(같은 버전이면 토큰이 큰 쪽)
+  // 인스턴스의 아이콘이 있으면 진 쪽으로 보고 배치를 중단한다.
+  // 이긴 경우에만 나머지 중복을 지워 각각 하나만 남긴다.
+  function resolveIconOwnership(circle) {
+    const mine = new Map([
       ["muse-tools-settings-button", gear],
       ["muse-tools-usage-circle", circle],
       ["muse-tools-icon-divider", iconDivider]
     ]);
-    for (const [id, mine] of keep) {
+    let yielded = false;
+    let stopped = false;
+    for (const [id, myNode] of mine) {
+      for (const node of document.querySelectorAll(`#${id}`)) {
+        if (node === myNode) continue;
+        const owner = node.dataset?.museToolsOwner || "";
+        if (!owner) { yielded = true; continue; }
+        if (owner === instanceToken) continue;
+        const cmp = compareScriptVersions(node.dataset?.museToolsOwnerVersion || "", SCRIPT_VERSION);
+        if (cmp > 0 || (cmp === 0 && owner > instanceToken)) stopped = true;
+      }
+    }
+    if (yielded || stopped) {
+      iconYielded = yielded;
+      iconStopped = stopped;
+      for (const node of mine.values()) {
+        if (node?.dataset?.museToolsOwner === instanceToken) node.remove();
+      }
+      return false;
+    }
+    for (const [id, myNode] of mine) {
       const nodes = [...document.querySelectorAll(`#${id}`)];
-      const survivor = mine && nodes.includes(mine) ? mine : nodes[0];
+      const survivor = myNode && nodes.includes(myNode) ? myNode : nodes[0];
       for (const node of nodes) if (node !== survivor) node.remove();
       if (id === "muse-tools-icon-divider" && survivor && survivor !== iconDivider) iconDivider = survivor;
       if (id === "muse-tools-usage-circle" && survivor) savedCircle = survivor;
     }
+    return true;
   }
 
   function placeIcons() {
     // 정리된 옛 인스턴스의 주기·관찰자 이어짐이 아이콘을 다시 넣지 않게 한다.
-    if (tornDown) return;
+    if (tornDown || iconYielded || iconStopped) return;
     refreshIconDivider();
-    dedupeIcons(attachUsageCircle());
+    if (!resolveIconOwnership(attachUsageCircle())) return;
     const dock = document.querySelector('[data-hatch-dock-primary-list]');
     const chat = document.querySelector('[data-testid="hatch-nav-chat"]') || document.querySelector('[data-hatch-system-lottie-poster="SystemChat"]')?.closest('a');
     const circle = attachUsageCircle();
@@ -1678,6 +1735,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       };
       const up = () => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); const r = panel.getBoundingClientRect(); safeStorageSet({ museToolsSettingsPanelPos: { left: r.left, top: r.top, height: maximized ? Number(panel.dataset.savedHeight?.replace("px","")) || panel.offsetHeight : panel.offsetHeight } }); };
       addEventListener("pointermove", move); addEventListener("pointerup", up);
+      window.__museToolsRegisterCleanup?.(() => { removeEventListener("pointermove", move); removeEventListener("pointerup", up); });
     });
     panel.append(head, bodyBox);
 
@@ -2342,8 +2400,18 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
 
   placeIcons();
   let placeTimer = null;
-  new MutationObserver(() => {
-    if (placeTimer) return;
+  new MutationObserver((records) => {
+    // 내가 넣고 지운 아이콘 변경으로는 다시 깨우지 않는다. 상대(확장본·다른
+    // 인스턴스) 아이콘이 나타나면 그때만 소유권 판정을 다시 한다.
+    const iconIds = new Set(["muse-tools-settings-button", "muse-tools-usage-circle", "muse-tools-icon-divider"]);
+    const relevant = records.some((record) => {
+      const nodes = [...record.addedNodes, ...record.removedNodes];
+      if (!nodes.length) return true;
+      return nodes.some((node) => !(node instanceof Element)
+        || !iconIds.has(node.id)
+        || node.dataset?.museToolsOwner !== instanceToken);
+    });
+    if (!relevant || placeTimer) return;
     placeTimer = setTimeout(() => { placeTimer = null; placeIcons(); }, 400);
   }).observe(document.documentElement, { childList: true, subtree: true });
   setInterval(placeIcons, 3000);
@@ -2551,6 +2619,11 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       window.addEventListener("pointermove", move);
       window.addEventListener("pointerup", finish);
       window.addEventListener("pointercancel", finish);
+      window.__museToolsRegisterCleanup?.(() => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", finish);
+        window.removeEventListener("pointercancel", finish);
+      });
       event.preventDefault();
     });
   }

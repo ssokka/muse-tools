@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.10
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.10 확장 프로그램 Tampermonkey판)
+// @version      1.130.11
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.11 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -29,9 +29,9 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.10 Tampermonkey판
+ * muse-tools 1.130.11 Tampermonkey판
  *
- * 확장 프로그램 파일(background.js, muse-approvals.js, muse-files.js,
+ * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
  * 그 아래 chrome.* 호출만 Tampermonkey 기능으로 바꿔 주는 호환 층을 둔다.
  * 기능·화면 코드는 확장본 원문 그대로이며, 확장 프로그램 자체는 건드리지 않는다.
@@ -65,7 +65,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.10";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.11";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -125,13 +125,11 @@
     // 각 기능 블록의 중복 실행 표시를 지워 새 코드가 다시 시작할 수 있게 한다.
     // __museToolsKeepActive는 blur 차단 리스너가 이미 걸려 있어 그대로 둔다(중복 방지).
     delete window.__museToolsAutoAccept;
-    delete window.__museToolsFileDownload;
     delete window.__museToolsUsage;
     delete window.__museToolsSettings;
     delete window.__museToolsReconnect;
     delete window.__museToolsSafeSection;
     delete window.__museToolsPanelError;
-    delete window.__museToolsInviteCopyTest;
     delete window.__museToolsUsageReading;
     delete window.__museToolsUsageError;
     if (window.__museToolsTampermonkey?.version === SCRIPT_VERSION) delete window.__museToolsTampermonkey;
@@ -1149,83 +1147,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   }
 
-  // ===== 확장본 원문: muse-files.js =====
-  {
-(() => {
-  // 파일 다운로드 토글은 창마다 따로 켠다. 토글이 켜진 창에서만
-  // muse-tools-버전.zip 첨부를 크롬 기본 다운로드 폴더에 받고,
-  // 같은 버전은 한 번만 받는다(받은 버전은 저장소에 기록).
-  if (window.__museToolsFileDownload) return;
-  window.__museToolsFileDownload = true;
-  const safeStorageGet = (...args) => { const cb = typeof args.at(-1) === "function"; try { const r = chrome.storage.local.get(...args); if (r && typeof r.catch === "function") return cb ? r.catch(() => undefined) : r; return r; } catch (e) { return cb ? undefined : Promise.reject(e); } };
-  const safeStorageSet = (...args) => { try { const r = chrome.storage.local.set(...args); if (r && typeof r.catch === "function") return r.catch(() => undefined); return r; } catch { return Promise.resolve(); } };
-  const FILE_RE = /muse-tools-(\d+\.\d+\.\d+)\.zip/;
-  const claimed = new Set();
-  const enabledInThisWindow = () => {
-    if (typeof window.__museToolsFileDownloadEnabled === "boolean") return window.__museToolsFileDownloadEnabled;
-    try { return sessionStorage.getItem("museToolsFileDownloadEnabled") === "1"; } catch { return false; }
-  };
-  const clean = (v) => (v || "").replace(/\s+/g, " ").trim();
-  function candidateVersion(el) {
-    const text = clean([el.innerText || el.textContent, el.getAttribute?.("aria-label"), el.title,
-      el.getAttribute?.("download"), el.href || el.getAttribute?.("href")].filter(Boolean).join(" "));
-    const m = text.match(FILE_RE);
-    return m ? m[1] : "";
-  }
-  function record(text) {
-    safeStorageGet({ museToolsFileHistory: [] }, (stored) => {
-      const history = Array.isArray(stored?.museToolsFileHistory) ? stored.museToolsFileHistory : [];
-      safeStorageSet({ museToolsFileHistory: [...history, { at: Date.now(), text }].slice(-30) });
-    });
-  }
-  function download(el, version) {
-    const filename = `muse-tools-${version}.zip`;
-    const href = el.href || el.getAttribute?.("href") || "";
-    if (href && !/^javascript:/i.test(href)) {
-      // 기본 다운로드 폴더에 같은 이름으로 받는다.
-      const a = document.createElement("a");
-      a.href = href;
-      a.download = filename;
-      a.style.display = "none";
-      (document.body || document.documentElement).appendChild(a);
-      a.click();
-      a.remove();
-    } else {
-      el.click();
-    }
-    record(`파일 다운로드: ${filename}`);
-  }
-  function scan() {
-    if (!enabledInThisWindow()) return;
-    const candidates = [...document.querySelectorAll("a[href],button,[role='button']")]
-      .filter((el) => !el.closest("#muse-tools-settings-panel,#muse-tools-settings-button,#muse-tools-usage-circle,#mainmuse-nudge-panel"));
-    for (const el of candidates) {
-      const version = candidateVersion(el);
-      if (!version || claimed.has(version)) continue;
-      // 같은 버전을 두 번 받지 않게 누르기 전에 먼저 표시한다.
-      claimed.add(version);
-      safeStorageGet({ museToolsDownloadedVersions: [] }, (stored) => {
-        const done = Array.isArray(stored?.museToolsDownloadedVersions) ? stored.museToolsDownloadedVersions : [];
-        if (done.includes(version)) return;
-        safeStorageSet({ museToolsDownloadedVersions: [...done, version].slice(-50) });
-        if (enabledInThisWindow()) download(el, version);
-      });
-    }
-  }
-  window.addEventListener("muse-tools-file-download-toggle", scan);
-  window.__museToolsRegisterCleanup?.(() => window.removeEventListener("muse-tools-file-download-toggle", scan));
-  if (document.body) {
-    new MutationObserver(scan).observe(document.body, { childList: true, subtree: true, attributes: true });
-  } else {
-    document.addEventListener("DOMContentLoaded", () => {
-      new MutationObserver(scan).observe(document.body, { childList: true, subtree: true, attributes: true });
-      scan();
-    });
-  }
-  scan();
-})();
-
-  }
 
   // ===== 확장본 원문: muse-usage.js =====
   {
@@ -1656,15 +1577,6 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     // 선택지 버튼 자동 허용은 기본 켜짐. 가장 최근 assistant 메시지의 [승인] 허용/거부만 고른다.
     bodyBox.appendChild(switchRow("선택지 버튼 자동 허용", cfg.museToolsOptionAutoSelectEnabled !== false,
       (on) => safeStorageSet({ museToolsOptionAutoSelectEnabled: on })));
-    // 파일 다운로드는 창마다 따로 켠다. 켜진 창에서만 첨부를 받는다.
-    let fileDownloadOn = false;
-    try { fileDownloadOn = sessionStorage.getItem("museToolsFileDownloadEnabled") === "1"; } catch {}
-    window.__museToolsFileDownloadEnabled = fileDownloadOn;
-    bodyBox.appendChild(switchRow("파일 다운로드 (이 창만)", fileDownloadOn, (on) => {
-      window.__museToolsFileDownloadEnabled = on;
-      try { sessionStorage.setItem("museToolsFileDownloadEnabled", on ? "1" : "0"); } catch {}
-      window.dispatchEvent(new Event("muse-tools-file-download-toggle"));
-    }));
     bodyBox.appendChild(divider());
     const noticeBox = el("div", "margin:0");
     const noticeInput = document.createElement("input");
@@ -1764,53 +1676,30 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     usageBox.appendChild(retryRow);
     // 사용량 전송 아래 한 줄: 왼쪽부터 붙여 방 이름, 실제 방 이름,
     // 사이드 채팅 ID, 실제 ID 앞부분, 고정 버튼 순서로 표시한다.
-    // 방 이름은 탭 제목(document.title)이 아니라 왼쪽 방 목록에서
-    // 현재 사이드 채팅 ID와 같은 방을 찾아 그 순간 값으로 가져온다.
+    // 방 이름은 상단 hatch-chat-switcher-trigger 버튼에서 그 순간 값으로 가져온다.
     const usageRoomSnapshot = () => {
       const id = (location.pathname.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/i) || [location.pathname])[0];
-      const uuidOf = (value) => (String(value || "").match(/[0-9a-f]{8}-[0-9a-f-]{27,}/i) || [])[0] || "";
-      const nameOf = (node) => {
-        const raw = [node.getAttribute?.("aria-label"), node.getAttribute?.("title"),
-          node.innerText, node.textContent].filter(Boolean);
+      // 방 이름은 상단 hatch-chat-switcher-trigger 버튼의 실제 방 이름을
+      // 그 순간 실시간으로 읽는다. 탭 제목·왼쪽 방 목록은 쓰지 않는다.
+      const trigger = document.querySelector(
+        '[data-testid="hatch-chat-switcher-trigger"], #hatch-chat-switcher-trigger, '
+        + '.hatch-chat-switcher-trigger, button[data-testid*="chat-switcher-trigger"]');
+      let name = "";
+      if (trigger && !trigger.closest("#muse-tools-settings-panel")) {
+        const raw = [trigger.innerText, trigger.textContent,
+          trigger.getAttribute?.("aria-label"), trigger.getAttribute?.("title")].filter(Boolean);
         for (const value of raw) {
           for (const line of String(value).split(/\n+/)) {
-            const name = clean(line).replace(/^(채팅|대화|방)\s*[:：]\s*/, "");
-            if (name && name !== id && !/^[0-9a-f-]{20,}$/i.test(name)
-                && !/^\d{1,2}:\d{2}(:\d{2})?$/.test(name)) return name;
+            const cleaned = clean(line)
+              .replace(/^(채팅|대화|방)\s*[:：]\s*/, "")
+              .replace(/\s*(채팅 전환|대화 전환|방 전환|switch chat|change chat)\s*$/i, "")
+              .replace(/[\s⌄⌃▾▴▼▲›»]+$/, "").trim();
+            if (cleaned && cleaned !== id && !/^[0-9a-f-]{20,}$/i.test(cleaned)) { name = cleaned; break; }
           }
+          if (name) break;
         }
-        return "";
-      };
-      let best = null;
-      const candidates = [...document.querySelectorAll(
-        "a[href],[data-chat-id],[data-side-chat-id],[data-conversation-id],[data-room-id]")]
-        .filter((node) => !node.closest("#muse-tools-settings-panel,#muse-tools-settings-button,#muse-tools-usage-circle"));
-      for (const node of candidates) {
-        let nodeId = uuidOf(node.getAttribute?.("data-chat-id"))
-          || uuidOf(node.getAttribute?.("data-side-chat-id"))
-          || uuidOf(node.getAttribute?.("data-conversation-id"))
-          || uuidOf(node.getAttribute?.("data-room-id"));
-        let hrefPath = "";
-        const href = node.getAttribute?.("href");
-        if (href) {
-          try { const url = new URL(href, location.href); hrefPath = url.pathname; nodeId = nodeId || uuidOf(url.pathname); } catch {}
-        }
-        if (!nodeId || nodeId !== id) continue;
-        const rect = node.getBoundingClientRect();
-        if (!rect.width || !rect.height) continue;
-        // 왼쪽 방 목록만 본다. 본문·오른쪽 패널의 같은 ID 링크는 제외한다.
-        if (rect.left > Math.min(480, innerWidth * 0.45)) continue;
-        const name = nameOf(node);
-        if (!name) continue;
-        let score = 0;
-        if (hrefPath === location.pathname) score += 4;
-        if (node.getAttribute?.("aria-current")) score += 4;
-        if (/active|selected|current/i.test([node.className, node.getAttribute?.("data-state"),
-          node.getAttribute?.("aria-selected")].filter(Boolean).join(" "))) score += 2;
-        if (rect.left < 320) score += 1;
-        if (!best || score > best.score) best = { name, score };
       }
-      return { id, name: best?.name || "없음" };
+      return { id, name: name || "없음" };
     };
     const pinnedRoomRow = el("div", "display:flex;align-items:center;justify-content:flex-start;gap:6px;flex-wrap:nowrap;margin:8px 0 0;font-size:12px;color:#bbb");
     pinnedRoomRow.id = "muse-tools-usage-pinned-room-row";
@@ -2192,7 +2081,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       if (changed) renderRecords();
     }); } catch {}
     bodyBox.appendChild(recordsBox);
-    // 자동 업데이트: 최근 기록 아래 구분선 아래에 둔다. 기본 켜짐, 초대 시험 버튼은 맨 아래 그대로.
+    // 자동 업데이트: 최근 기록 아래 구분선 아래에 둔다. 기본 켜짐.
     bodyBox.appendChild(divider());
     const versionField = (label) => {
       const span = el("span", "flex:none;white-space:nowrap;color:#eee");
@@ -2261,10 +2150,6 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       refreshPinnedRoomRow();
       refreshAutoUpdateInfo();
     }, 500);
-    const inviteTestButton = el("button", "margin:8px 0;padding:5px 12px;border:1px solid #555;border-radius:6px;background:#333;color:#fff;cursor:pointer", "초대 시험");
-    inviteTestButton.type = "button";
-    inviteTestButton.addEventListener("click", () => window.__museToolsInviteCopyTest?.());
-    window.__museToolsSafeSection(() => bodyBox.appendChild(inviteTestButton));
     try {
       const diag = [...panel.querySelectorAll("[role='switch']")].map((b) => { const r = b.getBoundingClientRect(); return `${b.textContent.trim()}:${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)}x${Math.round(r.height)}`; }).join(" ");
       const railR = gear.getBoundingClientRect();
@@ -2295,34 +2180,6 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
   setInterval(placeIcons, 3000);
 })();
 
-(() => { const has = /invite|pair/i.test(location.href); if (has) { try { const r = chrome.storage.local.set({ museToolsInviteLinkReceived: true }); if (r && r.catch) r.catch(() => {}); } catch {} } })();
-
-(() => {
-  let done = false;
-  const inviteCopyTest = async () => {
-    if (done) return;
-    const btns = [...document.querySelectorAll("button,[role='button'],a")].filter((b) => !b.closest("#muse-tools-settings-panel,#muse-tools-settings-button,#muse-tools-usage-circle"));
-    let copyBtn = btns.find((b) => /링크 복사|copy.*link/i.test(b.textContent || b.getAttribute("aria-label") || ""));
-    if (!copyBtn) {
-      const settingsBtn = btns.find((b) => /초대|invite/i.test(b.textContent || b.getAttribute("aria-label") || ""));
-      if (!settingsBtn) return;
-      settingsBtn.click();
-      await new Promise((r) => setTimeout(r, 800));
-      const btns2 = [...document.querySelectorAll("button,[role='button'],a")].filter((b) => !b.closest("#muse-tools-settings-panel,#muse-tools-settings-button,#muse-tools-usage-circle"));
-      copyBtn = btns2.find((b) => /링크 복사|copy.*link/i.test(b.textContent || b.getAttribute("aria-label") || ""));
-      if (!copyBtn) return;
-    }
-    done = true;
-    try {
-      copyBtn.click();
-      await new Promise((r) => setTimeout(r, 600));
-      const text = await navigator.clipboard.readText().catch(() => "");
-      const received = Boolean(text && /^https?:\/\//.test(text.trim()));
-      try { const r = chrome.storage.local.set({ museToolsInviteLinkReceived: received }); if (r && r.catch) r.catch(() => {}); } catch {}
-    } catch { try { const r = chrome.storage.local.set({ museToolsInviteLinkReceived: false }); if (r && r.catch) r.catch(() => {}); } catch {} }
-  };
-  window.__museToolsInviteCopyTest = () => { done = false; return inviteCopyTest(); };
-})();
 
   }
 

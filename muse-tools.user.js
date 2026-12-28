@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.17
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.17 확장 프로그램 Tampermonkey판)
+// @version      1.130.18
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.18 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -27,7 +27,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.17 Tampermonkey판
+ * muse-tools 1.130.18 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -62,7 +62,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.17";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.18";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1469,8 +1469,26 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       || null;
   }
 
+  // 핫 적용 뒤 옛 인스턴스나 확장본이 남긴 같은 id 요소가 다시 나타나도
+  // 설정 버튼·사용량 동그라미·아이콘 구분선은 각각 하나만 남긴다.
+  function dedupeIcons(circle) {
+    const keep = new Map([
+      ["muse-tools-settings-button", gear],
+      ["muse-tools-usage-circle", circle],
+      ["muse-tools-icon-divider", iconDivider]
+    ]);
+    for (const [id, mine] of keep) {
+      const nodes = [...document.querySelectorAll(`#${id}`)];
+      const survivor = mine && nodes.includes(mine) ? mine : nodes[0];
+      for (const node of nodes) if (node !== survivor) node.remove();
+      if (id === "muse-tools-icon-divider" && survivor && survivor !== iconDivider) iconDivider = survivor;
+      if (id === "muse-tools-usage-circle" && survivor) savedCircle = survivor;
+    }
+  }
+
   function placeIcons() {
     refreshIconDivider();
+    dedupeIcons(attachUsageCircle());
     const dock = document.querySelector('[data-hatch-dock-primary-list]');
     const chat = document.querySelector('[data-testid="hatch-nav-chat"]') || document.querySelector('[data-hatch-system-lottie-poster="SystemChat"]')?.closest('a');
     const circle = attachUsageCircle();

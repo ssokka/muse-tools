@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.21
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.21 확장 프로그램 Tampermonkey판)
+// @version      1.130.22
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.22 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -27,7 +27,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.21 Tampermonkey판
+ * muse-tools 1.130.22 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -62,7 +62,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.21";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.22";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -160,6 +160,7 @@
     // 각 기능 블록의 중복 실행 표시를 지워 새 코드가 다시 시작할 수 있게 한다.
     // blur 차단 리스너는 정리 등록부로 해제하고 표시도 지운다.
     delete window.__museToolsAutoAccept;
+    delete window.__museToolsApprovalWatchdog;
     delete window.__museToolsUsage;
     delete window.__museToolsSettings;
     delete window.__museToolsReconnect;
@@ -869,6 +870,37 @@ chrome.runtime.onMessage.addListener((message) => {
   if (message?.type === "muse-tools-usage-report") sendUsageReport({ usage: message.usage, readAt: message.readAt, roomId: message.roomId, resetsAt: message.resetsAt });
 });
 
+// 승인 카드가 새로고침 2번 뒤에도 남아 있으면 center 사용량 서버로 상태를 보고한다.
+// 보고에는 창 이름표, 카드가 떠 있는 시간, 새로고침 횟수가 들어간다.
+// 사용량 전송 토글과 무관하게 보내되, 서버 주소 설정은 사용량 서버 설정을 그대로 쓴다.
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== "muse-tools-approval-card-stuck-report") return false;
+  (async () => {
+    const cfg = await chrome.storage.local.get({ museToolsUsageServer: "" });
+    const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(base + "/approval-card-stuck", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          label: String(message.label || ""),
+          roomId: String(message.roomId || ""),
+          cardVisibleMs: Number(message.cardVisibleMs) || 0,
+          reloadCount: Number(message.reloadCount) || 0,
+          at: message.at || new Date().toISOString()
+        }),
+        signal: controller.signal
+      });
+      sendResponse({ ok: res.ok, status: res.status });
+    } catch (e) {
+      sendResponse({ ok: false, reason: e?.name === "AbortError" ? "timeout" : "connection" });
+    } finally { clearTimeout(timer); }
+  })();
+  return true;
+});
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== "muse-tools-usage-server-check") return false;
   (async () => {
@@ -979,6 +1011,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // 승인 선택지 자동 선택은 별도 토글(기본 켜짐)이 켜진 경우에만 동작한다.
   let enabled = false;
   let optionAutoSelect = false;
+  let settingsLoaded = false;
   let globalPaused = false;
   let history = [];
   const clickedButtons = new WeakSet();
@@ -1158,8 +1191,173 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return clickOnce(allows[0], "승인 선택지 자동 선택: 허용");
   }
 
+  // ---- 승인 카드 감시 (원격 창 제어) ----
+  // 시스템 승인 카드가 화면에 뜨는 순간 화면 변화 감지(MutationObserver)로 알아채고,
+  // 뜬 뒤 30초 안에 자동 클릭으로 사라지지 않으면 창을 새로고침한다.
+  // 새로고침 뒤 카드가 있으면 자동 클릭을 다시 시도하고, 새로고침은 30초 간격 최대 2번이다.
+  // 2번 새로고침 뒤에도 카드가 떠 있으면 center 사용량 서버로 상태를 보고한다.
+  // 주기 검사는 넣지 않는다. 감시는 화면 변화 감지와 30초 한 번짜리 타이머뿐이다.
+  // 상태는 탭마다 따로인 sessionStorage에 둔다. 여덟 창 전부 같은 스크립트로 동작하고,
+  // 이름·역할 목록을 코드에 박지 않으며, 창끼리 새로고침 횟수가 섞이지 않는다.
+  // 입력창 글이 사라져도 되므로 새로고침을 막지 않는다.
+  const CARD_WATCH_MS = 30000;
+  const CARD_MAX_RELOADS = 2;
+  const CARD_WATCH_KEY = "museToolsApprovalCardWatchdog";
+  let cardWatchTimer = null;
+  let cardWatchState = null;
+
+  const loadCardWatchState = () => {
+    if (cardWatchState) return cardWatchState;
+    try {
+      const raw = sessionStorage.getItem(CARD_WATCH_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && Number(parsed.firstSince) > 0) cardWatchState = parsed;
+    } catch {}
+    return cardWatchState;
+  };
+  const saveCardWatchState = () => {
+    try {
+      if (cardWatchState) sessionStorage.setItem(CARD_WATCH_KEY, JSON.stringify(cardWatchState));
+      else sessionStorage.removeItem(CARD_WATCH_KEY);
+    } catch {}
+  };
+  const clearCardWatch = () => {
+    if (cardWatchTimer) { clearTimeout(cardWatchTimer); cardWatchTimer = null; }
+    cardWatchState = null;
+    saveCardWatchState();
+  };
+
+  // 시스템 승인 카드가 지금 화면에 있는지. 메시지 안 [승인] 선택지는 시스템 카드가 아니다.
+  function hasSystemApprovalCard() {
+    if (findButtons('button[data-pel-click="chat_background_approval_review"]').length) return true;
+    if (findButtons('button[data-hatch-approval-primary-action="true"]').length) return true;
+    const clickables = findButtons(CLICKABLE)
+      .filter((button) => button.getAttribute("data-option") == null
+        && button.getAttribute("data-choice") == null
+        && button.getAttribute("role") !== "option" && button.getAttribute("role") !== "radio")
+      .filter((button) => !isInMessage(button));
+    if (clickables.some((button) => SITE_ALWAYS_RE.test(labelOf(button)))) return true;
+    return clickables.some((button) => FALLBACK_RES.some((re) => re.test(labelOf(button)))
+      && inApprovalCard(button));
+  }
+
+  // 창 이름표: 상단 방 이름 버튼의 실시간 값, 없으면 탭 제목, 없으면 방 ID 앞부분.
+  // 이름·역할 목록을 코드에 박지 않으므로 여덟 창 모두 같은 방식으로 이름표를 얻는다.
+  function windowLabel() {
+    const roomId = (location.pathname.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/i) || [location.pathname])[0];
+    const trigger = document.querySelector(
+      '[data-testid="hatch-chat-switcher-trigger"], #hatch-chat-switcher-trigger, '
+      + '.hatch-chat-switcher-trigger, button[data-testid*="chat-switcher-trigger"]');
+    if (trigger && !trigger.closest("#muse-tools-settings-panel")) {
+      const raw = [trigger.innerText, trigger.textContent,
+        trigger.getAttribute?.("aria-label"), trigger.getAttribute?.("title")].filter(Boolean);
+      for (const value of raw) {
+        for (const line of String(value).split(/\n+/)) {
+          const cleaned = clean(line)
+            .replace(/^(채팅|대화|방)\s*[:：]\s*/, "")
+            .replace(/\s*(채팅 전환|대화 전환|방 전환|switch chat|change chat)\s*$/i, "")
+            .replace(/[\s⌄⌃▾▴▼▲›»]+$/, "").trim();
+          if (cleaned && cleaned !== roomId && !/^[0-9a-f-]{20,}$/i.test(cleaned)) return { label: cleaned, roomId };
+        }
+      }
+    }
+    const title = clean(document.title || "");
+    return { label: title || String(roomId).slice(0, 8), roomId };
+  }
+
+  function reportStuckCard(state) {
+    const { label, roomId } = windowLabel();
+    const cardVisibleMs = Math.max(0, Date.now() - Number(state.firstSince || Date.now()));
+    const payload = {
+      type: "muse-tools-approval-card-stuck-report",
+      label,
+      roomId,
+      cardVisibleMs,
+      reloadCount: Number(state.reloads) || 0,
+      at: new Date().toISOString()
+    };
+    record(`승인 카드 막힘 보고: ${label} 카드 ${Math.round(cardVisibleMs / 1000)}초 새로고침 ${payload.reloadCount}번`);
+    try {
+      const sent = chrome.runtime.sendMessage(payload);
+      if (sent && typeof sent.catch === "function") sent.catch(() => {});
+    } catch {}
+  }
+
+  function onCardWatchTimeout() {
+    cardWatchTimer = null;
+    const state = loadCardWatchState();
+    if (!state) return;
+    // 자동 수락이 꺼졌거나 전체 일시정지 중이면 새로고침하지 않고 감시를 접는다.
+    if (!enabled || globalPaused) { clearCardWatch(); return; }
+    if (!hasSystemApprovalCard()) { clearCardWatch(); return; }
+    if ((Number(state.reloads) || 0) < CARD_MAX_RELOADS) {
+      state.reloads = (Number(state.reloads) || 0) + 1;
+      state.justReloaded = true;
+      state.windowSince = Date.now();
+      saveCardWatchState();
+      const { label } = windowLabel();
+      const cardSeconds = Math.round(Math.max(0, Date.now() - Number(state.firstSince || Date.now())) / 1000);
+      // 새로고침 이력은 최근 기록에 남긴다.
+      record(`승인 카드 새로고침 ${state.reloads}/${CARD_MAX_RELOADS}: ${label} (카드 ${cardSeconds}초)`);
+      // 입력창 글이 사라져도 되므로 막지 않고 바로 새로고침한다.
+      try { location.reload(); } catch {}
+      return;
+    }
+    // 새로고침 2번 뒤에도 카드가 떠 있으면 한 번만 보고하고 더 새로고침하지 않는다.
+    if (!state.reported) {
+      state.reported = true;
+      saveCardWatchState();
+      reportStuckCard(state);
+    }
+  }
+
+  // 화면 변화 감지 때마다 카드 유무를 확인해 감시를 시작·유지·종료한다.
+  // 타이머는 카드가 뜬 시점 기준 30초 한 번짜리이며, 화면 변화로 다시 잡지 않는다.
+  function updateCardWatch() {
+    if (!hasSystemApprovalCard()) {
+      if (loadCardWatchState()) clearCardWatch();
+      return;
+    }
+    let state = loadCardWatchState();
+    const now = Date.now();
+    const { roomId } = windowLabel();
+    // 방이 바뀌면 이전 방 카드의 횟수를 이어받지 않는다.
+    if (state && state.roomId && state.roomId !== roomId) { clearCardWatch(); state = null; }
+    if (!state) {
+      state = { firstSince: now, windowSince: now, reloads: 0, reported: false, justReloaded: false, roomId };
+      cardWatchState = state;
+      saveCardWatchState();
+    } else if (state.justReloaded) {
+      // 새로고침 뒤 첫 확인: 자동 클릭 재시도에 30초를 새로 준다.
+      state.justReloaded = false;
+      state.windowSince = now;
+      saveCardWatchState();
+    }
+    if (state.reported) return;
+    if (cardWatchTimer) return;
+    const remaining = Number(state.windowSince || now) + CARD_WATCH_MS - now;
+    cardWatchTimer = setTimeout(onCardWatchTimeout, Math.max(0, remaining));
+  }
+
+  // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
+  window.__museToolsApprovalWatchdog = {
+    version: "1.130.22",
+    watchMs: CARD_WATCH_MS,
+    maxReloads: CARD_MAX_RELOADS,
+    state: () => {
+      const state = loadCardWatchState();
+      return state ? { ...state } : null;
+    }
+  };
+
   // 예약 타이머·주기 검사 없이 화면 변화 감지 시 바로 검사한다.
   function scan() {
+    // 승인 카드 감시는 자동 수락이 켜져 있을 때만 돈다. 꺼졌거나 일시정지면 접는다.
+    // 설정을 아직 읽기 전에는 새로고침으로 넘어온 감시 상태를 지우지 않는다.
+    if (settingsLoaded) {
+      if (enabled && !globalPaused) updateCardWatch();
+      else if (loadCardWatchState()) clearCardWatch();
+    }
     if ((!enabled && !optionAutoSelect) || globalPaused) return;
     if (window.__museToolsUsageReading) return;
     if (enabled) {
@@ -1244,6 +1442,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     museToolsApprovalHistory: []
   }, (stored) => {
     if (!stored || typeof stored !== "object") return;
+    settingsLoaded = true;
     enabled = resolveEnabled(stored);
     globalPaused = Boolean(stored.museToolsGlobalPaused);
     optionAutoSelect = Boolean(stored.museToolsOptionAutoSelectEnabled);
@@ -1256,6 +1455,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   safeOnChanged((changes, area) => {
     if (area !== "local") return;
+    settingsLoaded = true;
     if (changes.museToolsGlobalPaused) globalPaused = Boolean(changes.museToolsGlobalPaused.newValue);
     if (changes.museToolsOptionAutoSelectEnabled) optionAutoSelect = Boolean(changes.museToolsOptionAutoSelectEnabled.newValue);
     if (changes.museToolsAutoAcceptEnabled) enabled = Boolean(changes.museToolsAutoAcceptEnabled.newValue);

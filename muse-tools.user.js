@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.23
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.23 확장 프로그램 Tampermonkey판)
+// @version      1.130.24
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.24 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -27,7 +27,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.23 Tampermonkey판
+ * muse-tools 1.130.24 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -62,7 +62,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.23";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.24";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -166,6 +166,7 @@
     delete window.__museToolsReconnect;
     delete window.__museToolsSafeSection;
     delete window.__museToolsPanelError;
+    delete window.__museToolsRefreshUsageTable;
     delete window.__museToolsUsageReading;
     delete window.__museToolsUsageError;
     if (window.__museToolsTampermonkey?.version === SCRIPT_VERSION) delete window.__museToolsTampermonkey;
@@ -866,8 +867,12 @@ async function retryAutoOffUsage() {
   if (ok) await chrome.storage.local.set({ museToolsUsageSendEnabled: true, museToolsUsageAutoOff: false, museToolsUsageFailCount: 0 });
   else await chrome.storage.local.set({ museToolsUsageLastRetryAt: Date.now() });
 }
-chrome.runtime.onMessage.addListener((message) => {
-  if (message?.type === "muse-tools-usage-report") sendUsageReport({ usage: message.usage, readAt: message.readAt, roomId: message.roomId, resetsAt: message.resetsAt });
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== "muse-tools-usage-report") return false;
+  // 전송이 끝난 뒤 응답해야 아이콘 클릭 직후 표를 읽을 때 새 값이 서버에 있다.
+  sendUsageReport({ usage: message.usage, readAt: message.readAt, roomId: message.roomId, resetsAt: message.resetsAt })
+    .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
+  return true;
 });
 
 // 승인 카드가 새로고침 2번 뒤에도 남아 있으면 center 사용량 서버로 상태를 보고한다.
@@ -1341,7 +1346,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.23",
+    version: "1.130.24",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -1589,7 +1594,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       lastReadAt=Date.now();
       if(value===null){const err=window.__museToolsUsageError||"값 없음";try{safeStorageGet({museToolsApprovalHistory:[]},(c)=>safeStorageSet({museToolsApprovalHistory:[...(c.museToolsApprovalHistory||[]),{at:Date.now(),text:"사용량 불러오기 실패: "+err}].slice(-50)}));}catch{}}
       setCircleText(value!==null?String(Number(value)):previous);
-      if(value!==null){const roomId=(location.pathname.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/i)||[location.pathname])[0];try{safeStorageGet({museToolsUsagePinnedRoomId:""},(cfg)=>{if(cfg?.museToolsUsagePinnedRoomId&&cfg.museToolsUsagePinnedRoomId!==roomId)return;safeSendMessage({type:"muse-tools-usage-report",usage:Number(value),readAt:new Date().toISOString(),roomId,resetsAt});});}catch{}}
+      if(value!==null){const roomId=(location.pathname.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/i)||[location.pathname])[0];try{const cfg=await safeStorageGet({museToolsUsagePinnedRoomId:""});const pinnedRoomId=cfg?.museToolsUsagePinnedRoomId||"";if(!pinnedRoomId||pinnedRoomId===roomId){await new Promise((resolve)=>{let settled=false;const done=()=>{if(!settled){settled=true;resolve();}};const sent=safeSendMessage({type:"muse-tools-usage-report",usage:Number(value),readAt:new Date().toISOString(),roomId,resetsAt},done);if(sent&&typeof sent.then==="function")sent.then(done,done);setTimeout(done,6000);});}}catch{}}
       return value;
     }catch(e){window.__museToolsUsageError=(e?.name||"Error")+": "+(e?.message||e);try{safeStorageGet({museToolsApprovalHistory:[]},(c)=>safeStorageSet({museToolsApprovalHistory:[...(c.museToolsApprovalHistory||[]),{at:Date.now(),text:"사용량 불러오기 실패: "+window.__museToolsUsageError}].slice(-50)}));}catch{} return null;
     }finally{reading=false;window.__museToolsUsageReading=false;window.dispatchEvent(new CustomEvent("muse-tools-usage-done"));if(queued){queued=false;setTimeout(()=>readUsage(),500);}}
@@ -2085,21 +2090,25 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     // 고정 줄 끝 이름표 저장 성공 문구: 저장에 성공했을 때만 가운데점과 함께 줄 끝에 붙인다.
     const pinLabelSavedField = el("span", "flex:none;white-space:nowrap;color:#9fd89f", "");
     const pinButtonSeparator = el("span", "flex:none;white-space:nowrap", "·");
-    // 설정 열기·방 이동·고정 버튼 모두 그 순간의 실시간 값으로 다시 읽는다.
+    // 전송 대상 표시는 저장된 고정 방만 보여준다. 다른 방에서 설정을 열거나
+    // 방을 옮겨도 바뀌지 않고, 아래 고정 버튼을 직접 눌렀을 때만 바뀐다.
     const refreshPinnedRoomRow = () => {
       const snapshot = usageRoomSnapshot();
-      usageRoomNameField.textContent = snapshot.name;
-      usageRoomNameField.title = snapshot.name;
-      usageRoomIdField.textContent = snapshot.id.slice(0, 8);
-      usageRoomIdField.title = snapshot.id;
-      safeStorageGet({ museToolsUsagePinnedRoomId: "" }, (stored) => {
-        if (pinnedRoomRow.isConnected) {
-          // 현재 방이 고정된 방과 같으면 고정 버튼을 숨기고, 다르면 보인다.
-          const pinned = stored?.museToolsUsagePinnedRoomId === snapshot.id;
-          pinRoomButton.textContent = pinned ? "고정됨" : "고정";
-          pinRoomButton.style.display = pinned ? "none" : "";
-          pinButtonSeparator.style.display = pinned ? "none" : "";
-        }
+      safeStorageGet({ museToolsUsagePinnedRoomId: "", museToolsUsagePinnedRoomName: "" }, (stored) => {
+        if (!pinnedRoomRow.isConnected) return;
+        const pinnedRoomId = stored?.museToolsUsagePinnedRoomId || "";
+        const targetId = pinnedRoomId || snapshot.id;
+        const targetName = pinnedRoomId
+          ? (stored?.museToolsUsagePinnedRoomName || "고정된 방")
+          : snapshot.name;
+        usageRoomNameField.textContent = targetName;
+        usageRoomNameField.title = targetName;
+        usageRoomIdField.textContent = targetId.slice(0, 8);
+        usageRoomIdField.title = targetId;
+        const pinned = pinnedRoomId === snapshot.id;
+        pinRoomButton.textContent = pinned ? "고정됨" : (pinnedRoomId ? "이 방으로 변경" : "고정");
+        pinRoomButton.style.display = pinned ? "none" : "";
+        pinButtonSeparator.style.display = pinned ? "none" : "";
       });
       return snapshot;
     };
@@ -2144,6 +2153,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       pinRoomButton.textContent = "고정됨";
       pinRoomButton.style.display = "none";
       pinButtonSeparator.style.display = "none";
+      refreshPinnedRoomRow();
       say("이 방에서만 사용량을 보냅니다.");
       // 새 ID 고정 뒤에는 바로 사용량을 읽어 보내고 표를 새로고침한다.
       try { await window.__museToolsUsage?.read?.(true); } catch {}
@@ -2283,12 +2293,13 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           }
           namesBase = res.base || base;
           // 자기 행 판정은 이름표가 아니라 채팅 ID 기준이다.
-          // 현재 방 ID 또는 사용량 전송으로 고정된 방 ID와 같은 행이 자기 행이다.
-          const selfIds = new Set([usageRoomSnapshot().id]);
+          // 고정된 전송 대상이 있으면 그 방만, 없으면 현재 방만 자기 행이다.
+          let selfId = usageRoomSnapshot().id;
           try {
             const stored = await safeStorageGet({ museToolsUsagePinnedRoomId: "" });
-            if (stored?.museToolsUsagePinnedRoomId) selfIds.add(stored.museToolsUsagePinnedRoomId);
+            if (stored?.museToolsUsagePinnedRoomId) selfId = stored.museToolsUsagePinnedRoomId;
           } catch {}
+          const selfIds = new Set([selfId]);
           const isSelfRow = (id) => selfIds.has(String(id));
           // 자기 행을 맨 위로 올리고 나머지 행 순서는 그대로 둔다.
           entries.sort((a, b) => Number(isSelfRow(b[0])) - Number(isSelfRow(a[0])));
@@ -2355,6 +2366,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         "뮤즈 사용량을 불러오지 못했습니다. 이유: " + reasons + (failReasons.some((r) => r.includes(": permission")) ? " — 허락 받기 버튼을 눌러 주세요." : "")));
       refreshPermitButton();
     }
+    // 사용량 아이콘을 누르면 읽기·전송 완료 직후 서버 표를 즉시 다시 읽어 적용한다.
+    window.__museToolsRefreshUsageTable = () => { if (panel?.isConnected) loadNames(); };
     loadNames();
 
     // 깨우기 (메인/일반) + 채팅 고정
@@ -2610,6 +2623,14 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
   }
 
   gear.addEventListener("click", openPanel);
+  // 사용량 동그라미 클릭(주기 읽기도 같은 완료 신호)으로 표가 열려 있으면
+  // 서버에서 즉시 다시 읽어 표에 적용한다. 주기 타이머 자체는 그대로 둔다.
+  const onUsageDoneRefreshTable = () => { try { window.__museToolsRefreshUsageTable?.(); } catch {} };
+  window.addEventListener("muse-tools-usage-done", onUsageDoneRefreshTable);
+  window.__museToolsRegisterCleanup?.(() => {
+    window.removeEventListener("muse-tools-usage-done", onUsageDoneRefreshTable);
+    delete window.__museToolsRefreshUsageTable;
+  });
   safeOnMessage((message) => {
     if (message?.type === "muse-tools-toggle-settings") openPanel();
   });

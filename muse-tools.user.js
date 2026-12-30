@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.22
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.22 확장 프로그램 Tampermonkey판)
+// @version      1.130.23
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.23 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -27,7 +27,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.22 Tampermonkey판
+ * muse-tools 1.130.23 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -62,7 +62,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.22";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.23";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1341,7 +1341,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.22",
+    version: "1.130.23",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -2282,6 +2282,16 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
             continue;
           }
           namesBase = res.base || base;
+          // 자기 행 판정은 이름표가 아니라 채팅 ID 기준이다.
+          // 현재 방 ID 또는 사용량 전송으로 고정된 방 ID와 같은 행이 자기 행이다.
+          const selfIds = new Set([usageRoomSnapshot().id]);
+          try {
+            const stored = await safeStorageGet({ museToolsUsagePinnedRoomId: "" });
+            if (stored?.museToolsUsagePinnedRoomId) selfIds.add(stored.museToolsUsagePinnedRoomId);
+          } catch {}
+          const isSelfRow = (id) => selfIds.has(String(id));
+          // 자기 행을 맨 위로 올리고 나머지 행 순서는 그대로 둔다.
+          entries.sort((a, b) => Number(isSelfRow(b[0])) - Number(isSelfRow(a[0])));
           const table = el("table", "width:100%;border-collapse:collapse;font-size:12px");
           const headRow = document.createElement("tr");
           for (const text of ["사이드 채팅 ID", "사용량", "갱신", "뮤즈", "리셋일"]) {
@@ -2289,8 +2299,14 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           }
           table.appendChild(headRow);
           for (const [id, row] of entries) {
+            const self = isSelfRow(id);
             const tr = document.createElement("tr");
-            const addr = el("td", "max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 4px;color:#999;cursor:pointer;text-decoration:underline", String(id).slice(0, 8));
+            // 자기 행은 배경색을 다르게 하고 굵게, 나머지 행은 조금 흐리게 한다.
+            tr.style.cssText = self
+              ? "background:#2f4a2f;font-weight:700;color:#fff"
+              : "opacity:.55";
+            if (self) tr.dataset.museToolsSelfRow = "1";
+            const addr = el("td", "max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:3px 4px;color:" + (self ? "#fff" : "#999") + ";cursor:pointer;text-decoration:underline", String(id).slice(0, 8));
             addr.title = id + " (눌러서 삭제)";
             addr.addEventListener("click", () => showUsageDeleteConfirm(id));
             const raw = row?.value ?? row?.usage ?? "";
@@ -2302,7 +2318,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
             input.value = row?.name || row?.label || "";
             input.dataset.id = id;
             input.dataset.savedValue = input.value.trim();
-            input.style.cssText = "width:90px;box-sizing:border-box;padding:3px 5px;border:1px solid #555;border-radius:5px;background:#222;color:#eee";
+            input.style.cssText = "width:90px;box-sizing:border-box;padding:3px 5px;border:1px solid #555;border-radius:5px;background:#222;color:#eee" + (self ? ";font-weight:700" : "");
             // 저장 버튼 없이 이름표 칸에서 다른 쪽으로 이동할 때(blur) 즉시 저장한다.
             // 표를 다시 그리지 않아 이동한 칸의 입력이 끊기지 않는다.
             input.addEventListener("blur", async () => {
@@ -2320,6 +2336,11 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
             });
             input.addEventListener("keydown", (e) => { if (e.key === "Enter") input.blur(); });
             nameCell.appendChild(input);
+            if (self) {
+              const badge = el("span", "display:inline-block;margin-left:5px;padding:1px 6px;border-radius:8px;background:#4caf50;color:#fff;font-weight:700;font-size:11px;vertical-align:middle", "나");
+              badge.dataset.museToolsSelfBadge = "1";
+              nameCell.appendChild(badge);
+            }
             const reset = el("td", "padding:3px 4px;color:#bbb;white-space:nowrap", resetDateText(row?.resetsAt));
             tr.append(addr, value, updated, nameCell, reset);
             table.appendChild(tr);

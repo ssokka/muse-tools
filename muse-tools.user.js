@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.97
+// @version      1.130.98
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -1658,7 +1658,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const selfRow0 = registeredDirectory.find((row) => String(row.id) === String(selfId0));
     // 연결 추가 화면이 열려 있으면 링크 복사(aria-label="링크 복사")를 눌러
     // 복사된 초대 링크를 읽어 서버에 자기 초대 링크로 등록한다. 값은 기록하지 않는다.
-    const copyBtn = document.querySelector('button[aria-label="링크 복사"]');
+    // 동생사원 실제 화면 분석: 연결 링크 공유 버튼은 창을 열지 않고
+    // 누르면 바로 링크를 복사한다. 링크 복사 버튼과 같은 방식으로 등록한다.
+    const shareBtn = [...document.querySelectorAll("button")]
+      .find((b) => clean(b.textContent || "") === "연결 링크 공유");
+    const copyBtn = document.querySelector('button[aria-label="링크 복사"]') || shareBtn;
     if (copyBtn && Date.now() - (inviteLauncherClickedAt["링크 복사"] || 0) >= 60000) {
       inviteLauncherClickedAt["링크 복사"] = Date.now();
       // 클립보드에 쓰는 값을 그 자리에서 받아 등록한다. 붙여넣기·읽기 허락이 필요 없다.
@@ -1696,6 +1700,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const opener = document.querySelector('button[data-testid="connections-share-link"]')
         || [...document.querySelectorAll('button,[role="button"]')].find((b) => {
         const label = clean(b.getAttribute?.("aria-label") || b.title || b.textContent || "");
+        // 초대 버튼(hatch-invite-friends-button)은 QR 팝오버라 링크 복사가 없다.
+        if (b.dataset?.testid === "hatch-invite-friends-button") return false;
         return /초대|연결 추가/.test(label) && !/검토|수락|완료|뒤로/.test(label);
       });
       if (opener) {

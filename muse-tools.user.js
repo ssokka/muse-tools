@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.100
+// @version      1.130.101
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -983,7 +983,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             body: JSON.stringify({ id: String(message.id || ""), content: String(message.content || ""), at: new Date().toISOString() }),
             signal: controller.signal
           })
-        : await fetch(base + path + (isDirect ? "?id=" + encodeURIComponent(String(message.id || "")) : ""), { method: "GET", cache: "no-store", signal: controller.signal });
+        : await fetch(base + path + (isDirect ? "?id=" + encodeURIComponent(String(message.id || "")) + "&after=" + encodeURIComponent(String(message.after || 0)) : ""), { method: "GET", cache: "no-store", signal: controller.signal });
       let data = null;
       try { data = await res.json(); } catch {}
       sendResponse({ ok: res.ok && data?.ok !== false, status: res.status, broadcast: data?.broadcast || null, direct: data?.direct || null });
@@ -2459,7 +2459,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     // 저장 안 된 창에서 오류가 나 개인 메시지를 못 받는다.
     const selfId = cfg?.museToolsSelfId || "";
     if (!selfId) return;
-    const res = await safeSendMessage({ type: "muse-tools-direct-get", id: selfId });
+    const res = await safeSendMessage({ type: "muse-tools-direct-get", id: selfId,
+      after: Number(cfg?.museToolsDirectLastId) || 0 });
     const direct = res?.direct;
     if (!res?.ok || !direct || !String(direct.content || "").trim()) return;
     if ((Number(direct.id) || 0) <= (Number(cfg?.museToolsDirectLastId) || 0)) return;

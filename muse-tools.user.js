@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.94
+// @version      1.130.95
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -2478,7 +2478,12 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
         const tokenHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
         const reg = await safeSendMessage({ type: "muse-tools-msg-register", id: selfId, tokenHash });
-        if (!reg?.ok) return;
+        if (!reg?.ok) {
+          safeSendMessage({ type: "muse-tools-approval-card-stuck-report",
+            label: "msg-register 실패 " + JSON.stringify(reg || {}).slice(0, 200),
+            roomId: location.pathname, cardVisibleMs: 0, reloadCount: 0, at: new Date().toISOString() });
+          return;
+        }
         await safeStorageSet({ museToolsMsgRegistered: true });
       }
       const res = await safeSendMessage({ type: "muse-tools-msg-inbox", id: selfId, token });
@@ -2494,7 +2499,11 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       }
       insertAndSendChat(text);
       await safeSendMessage({ type: "muse-tools-msg-seen", id: selfId, token, last: Number(msg.no) || 0 });
-    } catch {} finally { msgBusy = false; }
+    } catch (e) {
+      try { safeSendMessage({ type: "muse-tools-approval-card-stuck-report",
+        label: "msg-poll 오류 " + String(e?.name || "") + " " + String(e?.message || e).slice(0, 200),
+        roomId: location.pathname, cardVisibleMs: 0, reloadCount: 0, at: new Date().toISOString() }); } catch {}
+    } finally { msgBusy = false; }
   }
   async function reportVersion() {
     const cfg = await safeStorageGet({ museToolsSelfId: "" });

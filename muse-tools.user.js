@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.71
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.71 확장 프로그램 Tampermonkey판)
+// @version      1.130.72
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.72 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -29,7 +29,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.71 Tampermonkey판
+ * muse-tools 1.130.72 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -74,7 +74,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.71";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.72";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -956,6 +956,35 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ ok: res.ok, status: res.status });
     } catch (e) {
       sendResponse({ ok: false, reason: e?.name === "AbortError" ? "timeout" : "connection" });
+    } finally { clearTimeout(timer); }
+  })();
+  return true;
+});
+
+// 전체 발송 메시지: center 고정 주소 /broadcast 에 발송을 등록하고 읽는다.
+// 어느 창 설정에서 보내든, 서버 페이지에서 보내든 같은 고정 주소에 쌓이고
+// 각 창은 아직 받지 않은 번호만 자기 채팅에 넣고 보낸다.
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!["muse-tools-broadcast-get", "muse-tools-broadcast-post"].includes(message?.type)) return false;
+  (async () => {
+    const cfg = await chrome.storage.local.get({ museToolsUsageServer: "" });
+    const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = message.type === "muse-tools-broadcast-post"
+        ? await fetch(base + "/broadcast", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ content: String(message.content || ""), at: new Date().toISOString() }),
+            signal: controller.signal
+          })
+        : await fetch(base + "/broadcast", { method: "GET", cache: "no-store", signal: controller.signal });
+      let data = null;
+      try { data = await res.json(); } catch {}
+      sendResponse({ ok: res.ok && data?.ok !== false, status: res.status, broadcast: data?.broadcast || null });
+    } catch (e) {
+      sendResponse({ ok: false, reason: e?.name === "AbortError" ? "timeout" : "connection", detail: e?.message || String(e) });
     } finally { clearTimeout(timer); }
   })();
   return true;
@@ -1857,7 +1886,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.71",
+    version: "1.130.72",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -2187,6 +2216,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     museToolsUsageFailCount: 0,
     museToolsUsageAutoOff: false,
     museToolsNoticeUrl: "",
+    museToolsBroadcastLastId: 0,
+    museToolsBroadcastClaim: null,
     museToolsSettingsPanelPos: null,
     museToolsUsageServer: "",
     museToolsSelfId: "",
@@ -2211,6 +2242,86 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
 
   // 기본 주소는 IP 주소다. 예전에 저장된 center 주소는 IP 주소로 바꿔 쓴다.
   const normalizeUsageServer = (v) => (v || "").trim().replace(/\/$/, "") === "http://center:18090" ? "http://100.90.0.1:18090" : (v || "").trim();
+
+  // 전체 발송 메시지 받기: center 고정 주소 /broadcast 를 주기적으로 읽어
+  // 아직 받지 않은 발송만 지금 열려 있는 방 채팅에 넣고 바로 보낸다.
+  // http(s):// 로 시작하면 주소 내용을 가져오고, 아니면 무조건 메시지 그대로 보낸다.
+  // 꺼져 있던 창도 켜지면 고정 주소에서 읽어 받는다. 같은 발송은 번호로 한 번만 받는다.
+  const broadcastTabId = Math.random().toString(36).slice(2);
+  let broadcastBusy = false;
+  const broadcastAttempts = new Map();
+  const findChatInput = () => [...document.querySelectorAll("textarea,[contenteditable='true']")]
+    .filter((node) => !node.closest("#muse-tools-settings-panel") && node.getClientRects().length)
+    .at(-1);
+  const insertAndSendChat = (text) => {
+    const input = findChatInput();
+    if (!input) return "입력창을 찾지 못했습니다.";
+    const current = "value" in input ? input.value : input.innerText;
+    if (current.trim()) return "입력창이 비어 있지 않아 넣지 않았습니다.";
+    input.focus();
+    if ("value" in input) {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set;
+      setter ? setter.call(input, text) : input.value = text;
+    } else {
+      input.textContent = text;
+    }
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+    setTimeout(() => {
+      const send = [...document.querySelectorAll("button,[role='button']")]
+        .filter((node) => !node.closest("#muse-tools-settings-panel") && node.getClientRects().length && !node.disabled)
+        .find((node) => /전송|보내기|send/i.test([node.innerText, node.getAttribute("aria-label"), node.title].filter(Boolean).join(" ")));
+      if (send) send.click();
+      else input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+    }, 300);
+    return "";
+  };
+  async function pollBroadcast() {
+    if (broadcastBusy) return;
+    broadcastBusy = true;
+    try {
+      const res = await safeSendMessage({ type: "muse-tools-broadcast-get" });
+      const broadcast = res?.broadcast;
+      if (!res?.ok || !broadcast || !String(broadcast.content || "").trim()) return;
+      const broadcastId = Number(broadcast.id) || 0;
+      const cfg = await safeStorageGet({ museToolsBroadcastLastId: 0 });
+      if (broadcastId <= (Number(cfg?.museToolsBroadcastLastId) || 0)) return;
+      const content = String(broadcast.content).trim();
+      let text = content;
+      if (/^https?:\/\//i.test(content)) {
+        try {
+          const fetched = await fetch(content, { cache: "no-store" });
+          if (!fetched.ok) throw new Error("HTTP " + fetched.status);
+          text = await fetched.text();
+          if (!text.trim()) throw new Error("빈 내용");
+        } catch (e) {
+          const attempts = (broadcastAttempts.get(broadcastId) || 0) + 1;
+          broadcastAttempts.set(broadcastId, attempts);
+          if (attempts >= 3) {
+            await safeStorageSet({ museToolsBroadcastLastId: broadcastId });
+            const hist = await safeStorageGet({ museToolsApprovalHistory: [] });
+            await safeStorageSet({ museToolsApprovalHistory: [...(hist?.museToolsApprovalHistory || []),
+              { at: Date.now(), text: "전체 발송 주소를 읽지 못했습니다: " + (e?.message || e) }].slice(-50) });
+          }
+          return;
+        }
+      }
+      const input = findChatInput();
+      if (!input) return; // 입력창이 생기면 다음 주기에 받는다
+      const current = "value" in input ? input.value : input.innerText;
+      if (current.trim()) return; // 입력창이 비면 다음 주기에 받는다
+      // 같은 프로필의 다른 탭과 겹쳐 두 번 보내지 않게 먼저 찜하고 확인한다.
+      await safeStorageSet({ museToolsBroadcastClaim: { id: broadcastId, tab: broadcastTabId, at: Date.now() } });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const check = await safeStorageGet({ museToolsBroadcastLastId: 0, museToolsBroadcastClaim: null });
+      if ((Number(check?.museToolsBroadcastLastId) || 0) >= broadcastId) return;
+      if (check?.museToolsBroadcastClaim?.tab !== broadcastTabId) return;
+      await safeStorageSet({ museToolsBroadcastLastId: broadcastId });
+      insertAndSendChat(text);
+    } catch {} finally { broadcastBusy = false; }
+  }
+  window.__museToolsPollBroadcast = pollBroadcast;
+  setTimeout(pollBroadcast, 2000);
+  setInterval(pollBroadcast, 5000);
 
   const gear = document.createElement("button");
   gear.type = "button";
@@ -2486,56 +2597,34 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       (on) => safeStorageSet({ museToolsInviteAutoAcceptEnabled: on })));
     bodyBox.appendChild(divider());
     const noticeBox = el("div", "margin:0");
-    const noticeInput = document.createElement("input");
-    noticeInput.type = "text";
-    noticeInput.placeholder = "URL 주소의 내용을 입력창에 넣고 바로 보냅니다.";
-    noticeInput.setAttribute("aria-label", "URL 주소의 내용을 입력창에 넣고 바로 보냅니다.");
+    const noticeInput = document.createElement("textarea");
+    noticeInput.rows = 4;
+    noticeInput.placeholder = "주소(http...)면 주소 내용을, 아니면 메시지 그대로 여덟 창에 보냅니다.";
+    noticeInput.setAttribute("aria-label", "전체 발송 메시지 입력");
     noticeInput.value = cfg.museToolsNoticeUrl || "";
-    noticeInput.style.cssText = "flex:1;min-width:0;width:auto;box-sizing:border-box;padding:6px;border:1px solid #555;border-radius:6px;background:#222;color:#eee";
-    noticeInput.addEventListener("input", () => safeStorageSet({ museToolsNoticeUrl: noticeInput.value.trim() }));
-    const noticeButton = el("button", "flex:none;margin:0;padding:5px 12px;border:1px solid #89749b;border-radius:6px;background:#4b3a58;color:#fff;cursor:pointer", "보내기");
+    noticeInput.style.cssText = "width:100%;box-sizing:border-box;padding:6px;border:1px solid #555;border-radius:6px;background:#222;color:#eee;resize:vertical";
+    noticeInput.addEventListener("input", () => safeStorageSet({ museToolsNoticeUrl: noticeInput.value }));
+    const noticeButton = el("button", "flex:none;margin:0;padding:5px 12px;border:1px solid #89749b;border-radius:6px;background:#4b3a58;color:#fff;cursor:pointer", "전체 발송 메시지");
     noticeButton.type = "button";
     const noticeStatus = el("p", "display:none;margin:8px 0 0;color:#cdbfe0;font-size:12px");
     const setNoticeStatus = (text) => { noticeStatus.textContent = text; noticeStatus.style.display = text ? "" : "none"; };
     noticeButton.addEventListener("click", async () => {
-      const url = noticeInput.value.trim();
-      safeStorageSet({ museToolsNoticeUrl: url });
-      if (!url) { setNoticeStatus("URL을 입력해 주세요."); return; }
-      let text;
-      try {
-        const res = await fetch(url, { cache: "no-store" });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        text = await res.text();
-        if (!text.trim()) throw new Error("빈 내용");
-      } catch (e) {
-        setNoticeStatus("공지를 읽지 못했습니다: " + (e?.message || e));
+      const content = noticeInput.value.trim();
+      safeStorageSet({ museToolsNoticeUrl: noticeInput.value });
+      if (!content) { setNoticeStatus("메시지를 입력해 주세요."); return; }
+      setNoticeStatus("발송 중…");
+      const res = await safeSendMessage({ type: "muse-tools-broadcast-post", content });
+      if (!res?.ok) {
+        setNoticeStatus("전체 발송에 실패했습니다" + (res?.detail ? ": " + res.detail : res?.status ? ": HTTP " + res.status : "."));
         return;
       }
-      const input = [...document.querySelectorAll("textarea,[contenteditable='true']")]
-        .filter((node) => !node.closest("#muse-tools-settings-panel") && node.getClientRects().length)
-        .at(-1);
-      if (!input) { setNoticeStatus("입력창을 찾지 못했습니다."); return; }
-      const current = "value" in input ? input.value : input.innerText;
-      if (current.trim()) { setNoticeStatus("입력창이 비어 있지 않아 넣지 않았습니다."); return; }
-      input.focus();
-      if ("value" in input) {
-        const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set;
-        setter ? setter.call(input, text) : input.value = text;
-      } else {
-        input.textContent = text;
-      }
-      input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
-      setNoticeStatus("");
-      setTimeout(() => {
-        const send = [...document.querySelectorAll("button,[role='button']")]
-          .filter((node) => !node.closest("#muse-tools-settings-panel") && node.getClientRects().length && !node.disabled)
-          .find((node) => /전송|보내기|send/i.test([node.innerText, node.getAttribute("aria-label"), node.title].filter(Boolean).join(" ")));
-        if (send) send.click();
-        else input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
-      }, 300);
+      setNoticeStatus("전체 발송 등록됨" + (res.broadcast?.id ? " (" + res.broadcast.id + ")" : ""));
+      window.__museToolsPollBroadcast?.(); // 보낸 창도 바로 받는다
     });
-    const noticeRow = el("div", "display:flex;align-items:center;gap:6px");
-    noticeRow.append(noticeInput, noticeButton);
+    const noticeRow = el("div", "display:flex;flex-direction:column;gap:6px");
+    const noticeButtonRow = el("div", "display:flex;justify-content:flex-end");
+    noticeButtonRow.appendChild(noticeButton);
+    noticeRow.append(noticeInput, noticeButtonRow);
     noticeBox.append(noticeRow, noticeStatus);
     bodyBox.appendChild(noticeBox);
 

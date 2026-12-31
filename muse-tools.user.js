@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.77
+// @version      1.130.78
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -1572,9 +1572,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     })();
   }
 
-  const INVITE_FLOW_KEY = "museToolsInviteFlow";
-  const inviteFlow = () => { try { return JSON.parse(sessionStorage.getItem(INVITE_FLOW_KEY) || "null"); } catch { return null; } };
-  const setInviteFlow = (v) => { try { v ? sessionStorage.setItem(INVITE_FLOW_KEY, JSON.stringify(v)) : sessionStorage.removeItem(INVITE_FLOW_KEY); } catch {} };
   function scanInvites() {
     if (!inviteAutoAccept || globalPaused) return false;
     refreshRegisteredDirectory();
@@ -1653,10 +1650,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (safetyDone && clean(labelOf(safetyDone)) === "완료") {
       const pageText = clean(document.body?.innerText || "");
       const counterpart0 = registeredDirectory.find((row) => String(row.id) !== String(selfId0)
-        && row.hasInviteLink && row.name && pageText.includes(String(row.name)));
+        && row.name && pageText.includes(String(row.name)));
       if (counterpart0 && /기다리는 중|연결/.test(pageText)
         && clickOnce(safetyDone, `초대 완료 자동 클릭: ${counterpart0.name}`)) {
-        setInviteFlow(null);
         setTimeout(() => history.back(), 800);
         return true;
       }
@@ -1668,7 +1664,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!m || labelOf(button) !== "검토") continue;
       const reviewName = reviewAliases[m[1]] || m[1];
       const counterpart1 = registeredDirectory.find((row) => String(row.id) !== String(selfId0)
-        && row.hasInviteLink && row.name === reviewName);
+        && row.name === reviewName);
       if (!counterpart1) continue;
       const key = `검토:${counterpart1.id}`;
       if (Date.now() - (inviteLauncherClickedAt[key] || 0) < 60000) continue;
@@ -1691,9 +1687,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       // 가족 인식은 서버에 등록된 초대 링크 목록으로 한다: 링크가 등록된 상대만 수락한다.
       const headingName = (clean(document.body?.innerText || "").match(/([가-힣A-Za-z ]+?)님과 연결/) || [])[1]?.trim();
       const counterpart = registeredDirectory.find((row) => String(row.id) !== String(selfId)
-        && row.hasInviteLink && row.name === headingName)
+        && row.name === headingName)
         || registeredDirectory.find((row) => String(row.id) !== String(selfId)
-        && row.hasInviteLink && row.name && cardText.includes(String(row.name))
+        && row.name && cardText.includes(String(row.name))
         && !connectedIds.has(String(row.id)));
       if (!counterpart && !analyzedAccept) continue;
       // 이미 연결된 쌍은 건너뛴다. 서버 기록과 화면의 네트워크 목록을 같이 본다.
@@ -1702,8 +1698,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (counterpart && (connectedIds.has(String(counterpart.id)) || networkListed
         || (counterpart.connections || []).map(String).includes(String(selfId)))) continue;
       if (!clickOnce(button, `초대장 승인 자동 허용: ${counterpart?.name || headingName || ""}`)) continue;
-      const flow0 = inviteFlow();
-      if (flow0) setInviteFlow({ ...flow0, stage: "done" });
       // 연결 쌍을 서버에 남긴다. 링크는 보내지 않는다.
       if (!counterpart) return true;
       try {
@@ -1718,28 +1712,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       } catch {}
       counterpart.connections = [...new Set([...(counterpart.connections || []), selfId])];
       if (selfRow) selfRow.connections = [...new Set([...(selfRow.connections || []), String(counterpart.id)])];
-      // 완료 버튼을 누른 뒤 뒤로 간다. 완료가 안 뜨면 10초 뒤 뒤로 간다.
-      setTimeout(() => { const f = inviteFlow(); if (f && f.stage === "done") { setInviteFlow(null); history.back(); } }, 10000);
       return true;
     }
 
-    // 순서 1: 초대 링크를 새 탭이 아니라 현재 창에 띄운다.
-    const flow = inviteFlow();
-    if (!flow || Date.now() - (flow.at || 0) > 300000) {
-      const selfRow1 = registeredDirectory.find((row) => String(row.id) === String(selfId0));
-      const target = registeredDirectory.find((row) => String(row.id) !== String(selfId0)
-        && row.inviteLink
-        && !(selfRow1?.connections || []).map(String).includes(String(row.id))
-        && !(row.connections || []).map(String).includes(String(selfId0))
-        && Date.now() - Number(sessionStorage.getItem("museToolsInviteTried:" + row.id) || 0) >= 300000);
-      if (target && !location.href.startsWith(target.inviteLink)) {
-        try { sessionStorage.setItem("museToolsInviteTried:" + target.id, String(Date.now())); } catch {}
-        setInviteFlow({ otherId: String(target.id), stage: "review", at: Date.now() });
-        record(`초대 링크 현재 창 열기: ${target.name}`);
-        location.href = target.inviteLink;
-        return true;
-      }
-    }
     return false;
   }
 

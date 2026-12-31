@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.104
+// @version      1.130.105
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -1697,25 +1697,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }, 500);
       return true;
     }
-    // 자기 초대 링크가 서버에 없으면 연결 추가 화면을 자동으로 연다.
-    if (selfRow0 && !selfRow0.hasInviteLink && !copyBtn
-      && Date.now() - (inviteLauncherClickedAt["연결 추가 열기"] || 0) >= 60000) {
-      const opener = document.querySelector('button[data-testid="connections-share-link"]')
-        || [...document.querySelectorAll('button,[role="button"]')].find((b) => {
-        const label = clean(b.getAttribute?.("aria-label") || b.title || b.textContent || "");
-        // 초대 버튼(hatch-invite-friends-button)은 QR 팝오버라 링크 복사가 없다.
-        if (b.dataset?.testid === "hatch-invite-friends-button") return false;
-        return /초대|연결 추가/.test(label) && !/검토|수락|완료|뒤로/.test(label);
-      });
-      if (opener) {
-        inviteLauncherClickedAt["연결 추가 열기"] = Date.now();
-        opener.click();
-        record("자기 초대 링크 없음: 연결 추가 화면 자동 열기");
-        return true;
-      }
-      // /connections 로 강제 이동하지 않는다. 뒤로 가기를 해도
-      // 네트워크 화면으로 되돌아오는 원인이 된다.
-    }
+    // 초대 링크가 없어도 연결 화면을 자동으로 열지 않는다.
+    // 뒤로 가기를 해도 네트워크 화면으로 되돌아오는 원인이 된다.
     // 이미 전부 연결됐으면 초대 설정·검토 버튼도 누르지 않는다.
     if (selfRow0 && registeredDirectory.filter((row) => String(row.id) !== String(selfId0))
       .every((row) => (selfRow0.connections || []).map(String).includes(String(row.id))

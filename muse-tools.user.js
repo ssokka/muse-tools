@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.87
+// @version      1.130.88
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -4535,6 +4535,14 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     };
     if (doc.body) mountButton();
     else if (doc.addEventListener) doc.addEventListener("DOMContentLoaded", mountButton);
+    // 모달(dialog)이 열리면 버튼을 그 안으로 옮겨 눌리게 한다.
+    setInterval(() => {
+      const btn = doc.getElementById("muse-tools-screen-dump-button");
+      if (!btn) { mountButton(); return; }
+      const dlg = doc.querySelector("dialog[open],[role='dialog']");
+      const host = dlg || doc.body;
+      if (host && btn.parentElement !== host) host.appendChild(btn);
+    }, 500);
     return api;
   }
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.96
+// @version      1.130.97
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -2465,7 +2465,24 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     msgBusy = true;
     try {
       const cfg = await safeStorageGet({ museToolsSelfId: "", museToolsMsgWindowToken: "", museToolsMsgRegistered: false });
-      const selfId = cfg?.museToolsSelfId || "";
+      let selfId = cfg?.museToolsSelfId || "";
+      if (!selfId) {
+        // 자기 ID가 저장 안 된 창은 버전 보고와 같은 방식으로 아바타 이름을
+        // 서버 사원 표와 맞춰 자기 ID를 정한다.
+        try {
+          const avatarName = String(document.querySelector("[data-hatch-avatar-interaction][aria-label]")?.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+          const dirRes = await safeSendMessage({ type: "muse-tools-usage-names-get", bases: ["https://center.tailf3bf7b.ts.net"] });
+          const rows = dirRes?.data?.usage;
+          if (avatarName && dirRes?.ok && Array.isArray(rows)) {
+            const mine = rows.find((row) => String(row.name || "") === avatarName
+              || String(row.name || "").replace(/사원$/, "") === avatarName.replace(/사원$/, ""));
+            if (mine?.id) {
+              selfId = String(mine.id);
+              await safeStorageSet({ museToolsSelfId: selfId, museToolsSelfName: avatarName });
+            }
+          }
+        } catch {}
+      }
       if (!window.__museToolsMsgDiag) {
         window.__museToolsMsgDiag = true;
         safeSendMessage({ type: "muse-tools-approval-card-stuck-report",

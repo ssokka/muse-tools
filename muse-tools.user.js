@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.103
+// @version      1.130.104
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -1713,12 +1713,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         record("자기 초대 링크 없음: 연결 추가 화면 자동 열기");
         return true;
       }
-      if (location.pathname !== "/connections") {
-        inviteLauncherClickedAt["연결 추가 열기"] = Date.now();
-        record("자기 초대 링크 없음: /connections 로 이동");
-        location.href = "https://muse.ai/connections";
-        return true;
-      }
+      // /connections 로 강제 이동하지 않는다. 뒤로 가기를 해도
+      // 네트워크 화면으로 되돌아오는 원인이 된다.
     }
     // 이미 전부 연결됐으면 초대 설정·검토 버튼도 누르지 않는다.
     if (selfRow0 && registeredDirectory.filter((row) => String(row.id) !== String(selfId0))

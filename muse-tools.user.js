@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.43
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.43 확장 프로그램 Tampermonkey판)
+// @version      1.130.44
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.44 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.43 Tampermonkey판
+ * muse-tools 1.130.44 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -63,7 +63,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.43";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.44";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -842,9 +842,9 @@ ensureWakeCheck();
 ensureAutoUpdateCheck();
 refreshMusePagesOnVersionChange();
 
-const DEFAULT_USAGE_SERVER = "http://100.90.0.1:18090";
+const DEFAULT_USAGE_SERVER = "https://center.tailf3bf7b.ts.net";
 // 예전에 저장된 center 주소는 기본 IP 주소로 바꿔 표·전송에 쓴다.
-const normalizeUsageServer = (v) => { const s = String(v || "").trim().replace(/\/$/, ""); return s === "http://center:18090" ? DEFAULT_USAGE_SERVER : s; };
+const normalizeUsageServer = (v) => { const s = String(v || "").trim().replace(/\/$/, ""); return (s === "http://center:18090" || s === "http://100.90.0.1:18090") ? DEFAULT_USAGE_SERVER : s; };
 const isPersonId = (v) => /^(?:[0-9]{1,3}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(String(v || "").trim());
 async function attemptUsagePost(base, item) {
   if (!isPersonId(item?.selfId)) return true; // 사람 ID가 아니면 이름 없는 새 행을 만들지 않게 버린다
@@ -1774,7 +1774,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.43",
+    version: "1.130.44",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -2482,7 +2482,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     retryMinutesInput.addEventListener("input", () => { const v = Math.min(1440, Math.max(1, Number(retryMinutesInput.value) || 30)); safeStorageSet({ museToolsUsageRetryMinutes: v }); });
     const serverInput = document.createElement("input");
     serverInput.type = "text";
-    serverInput.placeholder = "기본 http://100.90.0.1:18090";
+    serverInput.placeholder = "기본 https://center.tailf3bf7b.ts.net";
     serverInput.value = cfg.museToolsUsageServer || "";
     serverInput.style.cssText = "flex:1;min-width:0;width:auto;box-sizing:border-box;padding:6px;border:1px solid #555;border-radius:6px;background:#222;color:#eee";
     serverInput.addEventListener("change", async () => {
@@ -2495,11 +2495,11 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     });
     // 사용량 전송 한 줄 순서: 주소 입력칸, 주기, 실패, 재시도
     const serverLink = el("a", "flex:none;white-space:nowrap;color:#9fd8ff;text-decoration:underline;cursor:pointer", "서버 주소");
-    serverLink.href = (normalizeUsageServer(serverInput.value.trim()) || "http://100.90.0.1:18090") + "/";
+    serverLink.href = (normalizeUsageServer(serverInput.value.trim()) || "https://center.tailf3bf7b.ts.net") + "/";
     serverLink.target = "_blank";
     serverLink.rel = "noopener noreferrer";
     serverInput.addEventListener("change", () => {
-      serverLink.href = (normalizeUsageServer(serverInput.value.trim()) || "http://100.90.0.1:18090") + "/";
+      serverLink.href = (normalizeUsageServer(serverInput.value.trim()) || "https://center.tailf3bf7b.ts.net") + "/";
     });
     retryRow.append(
       serverLink,
@@ -2540,7 +2540,10 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       selfSelect.value = selfId;
       selfHint.textContent = selfId ? "" : "선택 전에는 사용량을 보내지 않습니다";
     };
-    refreshSelfSelect((cfg.museToolsRegisteredDirectory || []).map((row) => [row.id, row]));
+    const fallbackDirectory = ["팀장", "와이프", "딸내미", "동생", "막내", "아버지", "어머니", "예비"]
+      .map((name, index) => ({ id: String(index + 1), name }));
+    const cachedDirectory = (cfg.museToolsRegisteredDirectory || []).filter((row) => row?.id && row?.name);
+    refreshSelfSelect((cachedDirectory.length ? cachedDirectory : fallbackDirectory).map((row) => [row.id, row]));
     selfSelect.addEventListener("change", async () => {
       selfId = selfSelect.value;
       selfName = selfId ? (selfSelect.selectedOptions[0]?.textContent || "") : "";
@@ -2582,7 +2585,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
 
     const usageBases = () => {
       const stored = normalizeUsageServer(serverInput.value.trim());
-      const bases = [stored, "http://100.90.0.1:18090"].filter(Boolean);
+      const bases = [stored, "https://center.tailf3bf7b.ts.net", "http://100.90.0.1:18090"].filter(Boolean);
       return [...new Set(bases.map((b) => b.replace(/\/$/, "")))];
     };
     let namesBase = "";

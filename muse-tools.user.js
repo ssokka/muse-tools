@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.53
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.53 확장 프로그램 Tampermonkey판)
+// @version      1.130.54
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.54 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.53 Tampermonkey판
+ * muse-tools 1.130.54 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -63,7 +63,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.53";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.54";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1183,16 +1183,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
       }
     }
-    // 이미 생긴 이름 없는 미등록 행(비UUID·슬래시 경로·미등록 UUID 등)은 표에 표시하지 않는다.
+    // 등록된 ID 1~8만 표에 남기고 미등록·자리표시 행은 자동으로 지운다.
     for (const row of [...byId.values()]) {
-      if (!String(row.name || "").trim()) byId.delete(String(row.id));
+      if (!/^[1-8]$/.test(String(row.id))) byId.delete(String(row.id));
     }
-    // 실제 자료에 아직 보고가 없는 사원이 빠져 6행만 보이는 경우에도 여덟 행을 유지한다.
-    // 자리표시 행은 실제 ID 행이 같은 이름으로 오면 위 put에서 그 행으로 합쳐진다.
     ["팀장", "와이프", "딸내미", "동생", "막내", "아버지", "어머니", "예비"].forEach((name, i) => {
       const found = findByName(name);
-      if (!found) byId.set(`__missing__:${name}`, { id: `__missing__:${name}`, name, displayOrder: i + 1, connections: [], invites: [] });
-      else if (found.displayOrder === undefined || found.displayOrder === null || found.displayOrder === "") found.displayOrder = i + 1;
+      if (found && (found.displayOrder === undefined || found.displayOrder === null || found.displayOrder === "")) found.displayOrder = i + 1;
     });
     // 관계 상대가 이름으로 기록됐으면 실제 ID로 바꿔 색 판정이 어긋나지 않게 한다.
     for (const row of byId.values()) {
@@ -1774,7 +1771,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.53",
+    version: "1.130.54",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {

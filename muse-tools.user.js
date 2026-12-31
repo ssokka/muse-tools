@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.38
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.38 확장 프로그램 Tampermonkey판)
+// @version      1.130.39
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.39 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.38 Tampermonkey판
+ * muse-tools 1.130.39 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -63,7 +63,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.38";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.39";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -284,40 +284,66 @@
   const alarmListeners = new Set();
 
   // ---- fetch: 다른 주소는 GM 요청으로 (혼합 콘텐츠·CORS 회피) ----
-  // 새 Tampermonkey는 GM.xmlHttpRequest(Promise), 옛 환경은 GM_xmlhttpRequest를 제공한다.
-  const gmRequest = (typeof GM !== "undefined" && typeof GM?.xmlHttpRequest === "function")
-    ? (details) => GM.xmlHttpRequest(details)
-    : (typeof GM_xmlhttpRequest === "function" ? GM_xmlhttpRequest : null);
+  // GM.xmlHttpRequest는 Promise를 돌려주고 콜백을 안 부를 수 있으며,
+  // 옛 GM_xmlhttpRequest는 콜백 방식이다. 둘 다 견디게 한곳에서 감싼다.
+  // 어느 쪽도 없으면 분명한 오류로 거절한다(조용히 실패하지 않는다).
+  const gmCandidates = [
+    (typeof GM !== "undefined" && typeof GM?.xmlHttpRequest === "function")
+      ? (details) => GM.xmlHttpRequest(details) : null,
+    typeof GM_xmlhttpRequest === "function" ? GM_xmlhttpRequest : null
+  ].filter(Boolean);
+  const gmRequest = gmCandidates[0] || null;
   const gmFetch = (url, init = {}) => new Promise((resolve, reject) => {
     if (init.signal?.aborted) { reject(new DOMException("Aborted", "AbortError")); return; }
     let request;
-    const onAbort = () => { try { request?.abort(); } catch {} reject(new DOMException("Aborted", "AbortError")); };
-    if (init.signal) init.signal.addEventListener("abort", onAbort, { once: true });
+    let settled = false;
+    const onAbort = () => { try { request?.abort?.(); } catch {} done(reject, new DOMException("Aborted", "AbortError")); };
     const done = (fn, value) => {
+      if (settled) return;
+      settled = true;
       if (init.signal) init.signal.removeEventListener("abort", onAbort);
       fn(value);
     };
-    try {
-      if (!gmRequest) throw new Error("GM.xmlHttpRequest/GM_xmlhttpRequest 없음");
-      request = gmRequest({
-        method: init.method || "GET",
-        url,
-        headers: init.headers || {},
-        data: init.body,
-        responseType: "text",
-        anonymous: false,
-        onload: (res) => done(resolve, {
-          ok: res.status >= 200 && res.status < 300,
-          status: res.status,
-          statusText: res.statusText || "",
-          url: res.finalUrl || url,
-          text: async () => res.responseText || "",
-          json: async () => JSON.parse(res.responseText || "null")
-        }),
-        onerror: (res) => done(reject, new Error(res?.error || "네트워크 오류")),
-        ontimeout: () => done(reject, new Error("시간 초과"))
-      });
-    } catch (e) { done(reject, e); }
+    if (init.signal) init.signal.addEventListener("abort", onAbort, { once: true });
+    const toResponse = (res) => ({
+      ok: res.status >= 200 && res.status < 300,
+      status: res.status,
+      statusText: res.statusText || "",
+      url: res.finalUrl || url,
+      text: async () => res.responseText ?? res.response ?? "",
+      json: async () => JSON.parse(res.responseText ?? res.response ?? "null")
+    });
+    const attempt = (index) => {
+      if (index >= gmCandidates.length) {
+        done(reject, new Error("GM.xmlHttpRequest/GM_xmlhttpRequest 없음"));
+        return;
+      }
+      try {
+        request = gmCandidates[index]({
+          method: init.method || "GET",
+          url,
+          headers: init.headers || {},
+          data: init.body,
+          responseType: "text",
+          anonymous: false,
+          onload: (res) => done(resolve, toResponse(res)),
+          onerror: (res) => done(reject, new Error(res?.error || "네트워크 오류")),
+          ontimeout: () => done(reject, new Error("시간 초과"))
+        });
+        // Promise 방식이면 콜백 대신 이쪽으로 결과가 온다.
+        if (request && typeof request.then === "function") {
+          request.then(
+            (res) => { if (res && typeof res === "object" && "status" in res) done(resolve, toResponse(res)); },
+            (e) => done(reject, e instanceof Error ? e : new Error(e?.error || "네트워크 오류"))
+          );
+        }
+      } catch (e) {
+        // 요청이 나가기 전 동기 실패(함수 없음 등)면 다음 방식으로 한 번 더 시도한다.
+        if (index + 1 < gmCandidates.length) attempt(index + 1);
+        else done(reject, e);
+      }
+    };
+    attempt(0);
   });
   const fetch = (input, init) => {
     const url = typeof input === "string" ? input : input?.url || "";
@@ -811,22 +837,22 @@ refreshMusePagesOnVersionChange();
 const DEFAULT_USAGE_SERVER = "http://100.90.0.1:18090";
 // 예전에 저장된 center 주소는 기본 IP 주소로 바꿔 표·전송에 쓴다.
 const normalizeUsageServer = (v) => { const s = String(v || "").trim().replace(/\/$/, ""); return s === "http://center:18090" ? DEFAULT_USAGE_SERVER : s; };
-const isUsageRoomId = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v || "").trim());
+const isPersonId = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v || "").trim());
 async function attemptUsagePost(base, item) {
-  if (!isUsageRoomId(item?.roomId)) return true; // 비UUID·슬래시 경로는 이름 없는 새 행을 만들지 않게 버린다
+  if (!isPersonId(item?.selfId)) return true; // 사람 ID가 아니면 이름 없는 새 행을 만들지 않게 버린다
   try {
-    const res = await fetch(base + "/usage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: item.roomId || "", value: item.usage, at: item.readAt, resetsAt: item.resetsAt || null }) });
+    const res = await fetch(base + "/usage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: item.selfId || "", value: item.usage, at: item.readAt, resetsAt: item.resetsAt || null }) });
     return res.ok;
   } catch { return false; }
 }
 async function sendUsageReport(report) {
-  const cfg = await chrome.storage.local.get({ museToolsUsageSendEnabled: true, museToolsUsageServer: "", museToolsUsagePending: [], museToolsUsageFailLimit: 3, museToolsUsageRetryMinutes: 30, museToolsUsageFailCount: 0, museToolsUsageAutoOff: false, museToolsUsageAutoOffAt: 0, museToolsUsageLastRetryAt: 0, museToolsUsagePinnedRoomId: "" });
+  const cfg = await chrome.storage.local.get({ museToolsUsageSendEnabled: true, museToolsUsageServer: "", museToolsUsagePending: [], museToolsUsageFailLimit: 3, museToolsUsageRetryMinutes: 30, museToolsUsageFailCount: 0, museToolsUsageAutoOff: false, museToolsUsageAutoOffAt: 0, museToolsUsageLastRetryAt: 0, museToolsSelfId: "" });
   const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
   const failLimit = Math.max(1, Number(cfg.museToolsUsageFailLimit) || 3);
   const retryMs = Math.max(1, Number(cfg.museToolsUsageRetryMinutes) || 30) * 60000;
-  let queue = [...(cfg.museToolsUsagePending || []), ...(report ? [report] : [])].filter((item) => isUsageRoomId(item?.roomId));
-  // 고정 방이 있으면 그 방 사용량만 보낸다. 다른 방 대기분도 보내지 않는다.
-  if (cfg.museToolsUsagePinnedRoomId) queue = queue.filter((item) => item?.roomId === cfg.museToolsUsagePinnedRoomId);
+  // 이름 선택 전에는 전송하지 않는다. 선택한 자기 ID와 다른 대기분도 보내지 않는다.
+  let queue = [...(cfg.museToolsUsagePending || []), ...(report ? [report] : [])]
+    .filter((item) => isPersonId(item?.selfId) && item.selfId === cfg.museToolsSelfId);
   let failCount = Number(cfg.museToolsUsageFailCount) || 0;
   if (!cfg.museToolsUsageSendEnabled) {
     if (!cfg.museToolsUsageAutoOff) return;
@@ -880,7 +906,7 @@ async function retryAutoOffUsage() {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== "muse-tools-usage-report") return false;
   // 전송이 끝난 뒤 응답해야 아이콘 클릭 직후 표를 읽을 때 새 값이 서버에 있다.
-  sendUsageReport({ usage: message.usage, readAt: message.readAt, roomId: message.roomId, resetsAt: message.resetsAt })
+  sendUsageReport({ usage: message.usage, readAt: message.readAt, selfId: message.selfId, resetsAt: message.resetsAt })
     .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
   return true;
 });
@@ -1175,6 +1201,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     return [...byId.values()];
   }
+  window.__museToolsMergeNamesUsageRows = mergeNamesUsageRows;
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!["muse-tools-usage-names-get", "muse-tools-usage-names-post", "muse-tools-usage-delete-post", "muse-tools-invite-post", "muse-tools-connections-post", "muse-tools-invites-post", "muse-tools-order-post"].includes(message?.type)) return false;
@@ -1289,8 +1316,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // 초대장 승인 자동 허용은 기본 켜짐이다. 등록 목록에 있는 상대만 수락한다.
   let inviteAutoAccept = true;
   let registeredDirectory = [];
-  let pinnedRoomIdForInvite = "";
-  let pinnedRoomNameForInvite = "";
+  let selfIdForInvite = "";
   let returnToWorkRoomUntil = 0;
   let returnToWorkRoomClicked = false;
   let settingsLoaded = false;
@@ -1469,7 +1495,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   function returnToWorkRoom() {
     if (!returnToWorkRoomUntil || returnToWorkRoomClicked) return false;
     if (Date.now() > returnToWorkRoomUntil) { returnToWorkRoomUntil = 0; return false; }
-    const wanted = [pinnedRoomNameForInvite, "AI 개발", "AI개발"].map(clean).filter(Boolean);
+    const wanted = ["AI 개발", "AI개발"].map(clean).filter(Boolean);
     const candidates = findButtons("button,a,[role='button'],[role='option'],[role='menuitem']")
       .filter((node) => !node.matches?.('[data-testid="hatch-chat-switcher-trigger"],#hatch-chat-switcher-trigger,.hatch-chat-switcher-trigger'));
     const target = candidates.find((node) => wanted.includes(clean(labelOf(node).split("\n")[0])));
@@ -1504,7 +1530,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (!inviteAutoAccept || globalPaused) return false;
     refreshRegisteredDirectory();
     if (!registeredDirectory.length) return false;
-    const selfId0 = pinnedRoomIdForInvite || (location.pathname.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/i) || [""])[0];
+    const selfId0 = selfIdForInvite;
+    if (!selfId0) return false; // 이름 선택 전에는 초대 자동 수락을 하지 않는다
     const selfRow0 = registeredDirectory.find((row) => String(row.id) === String(selfId0));
     // 이미 전부 연결됐으면 초대 설정·검토 버튼도 누르지 않는다.
     if (selfRow0 && registeredDirectory.filter((row) => String(row.id) !== String(selfId0))
@@ -1522,7 +1549,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       inviteLauncherClickedAt[title] = Date.now();
       if (clickOnce(button, `초대장 승인 자동 허용: ${title}`)) return true;
     }
-    const selfId = pinnedRoomIdForInvite || (location.pathname.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/i) || [""])[0];
+    const selfId = selfIdForInvite;
     const selfRow = registeredDirectory.find((row) => String(row.id) === String(selfId));
     const connectedIds = new Set((selfRow?.connections || []).map(String));
     const buttons = findButtons(CLICKABLE)
@@ -1739,7 +1766,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.38",
+    version: "1.130.39",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -1843,8 +1870,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     museToolsRegisteredDirectory: [],
     museToolsInviteAutoAcceptEnabled: true,
     museToolsRegisteredDirectory: [],
-    museToolsUsagePinnedRoomId: "",
-    museToolsUsagePinnedRoomName: "",
+    museToolsSelfId: "",
     museToolsApprovalHistory: []
   }, (stored) => {
     if (!stored || typeof stored !== "object") return;
@@ -1854,8 +1880,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     optionAutoSelect = Boolean(stored.museToolsOptionAutoSelectEnabled);
     inviteAutoAccept = stored.museToolsInviteAutoAcceptEnabled !== false;
     registeredDirectory = Array.isArray(stored.museToolsRegisteredDirectory) ? stored.museToolsRegisteredDirectory : [];
-    pinnedRoomIdForInvite = stored.museToolsUsagePinnedRoomId || "";
-    pinnedRoomNameForInvite = stored.museToolsUsagePinnedRoomName || "";
+    selfIdForInvite = stored.museToolsSelfId || "";
     history = Array.isArray(stored.museToolsApprovalHistory) ? stored.museToolsApprovalHistory : [];
     if (document.body) {
       new MutationObserver(scan).observe(document.body, { childList: true, subtree: true, attributes: true });
@@ -1870,8 +1895,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (changes.museToolsOptionAutoSelectEnabled) optionAutoSelect = Boolean(changes.museToolsOptionAutoSelectEnabled.newValue);
     if (changes.museToolsInviteAutoAcceptEnabled) inviteAutoAccept = changes.museToolsInviteAutoAcceptEnabled.newValue !== false;
     if (changes.museToolsRegisteredDirectory) registeredDirectory = Array.isArray(changes.museToolsRegisteredDirectory.newValue) ? changes.museToolsRegisteredDirectory.newValue : [];
-    if (changes.museToolsUsagePinnedRoomId) pinnedRoomIdForInvite = changes.museToolsUsagePinnedRoomId.newValue || "";
-    if (changes.museToolsUsagePinnedRoomName) pinnedRoomNameForInvite = changes.museToolsUsagePinnedRoomName.newValue || "";
+    if (changes.museToolsSelfId) selfIdForInvite = changes.museToolsSelfId.newValue || "";
     if (changes.museToolsAutoAcceptEnabled) enabled = Boolean(changes.museToolsAutoAcceptEnabled.newValue);
     else if (changes.museToolsApprovalEnabled || changes.museToolsFileAcceptEnabled) {
       safeStorageGet({
@@ -2003,7 +2027,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       lastReadAt=Date.now();
       if(value===null){const err=window.__museToolsUsageError||"값 없음";try{safeStorageGet({museToolsApprovalHistory:[]},(c)=>safeStorageSet({museToolsApprovalHistory:[...(c.museToolsApprovalHistory||[]),{at:Date.now(),text:"사용량 불러오기 실패: "+err}].slice(-50)}));}catch{}}
       setCircleText(value!==null?String(Number(value)):previous);
-      if(value!==null){const roomId=(location.pathname.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)||[""])[0];if(!roomId)return value;try{const cfg=await safeStorageGet({museToolsUsagePinnedRoomId:""});const pinnedRoomId=cfg?.museToolsUsagePinnedRoomId||"";if(!pinnedRoomId||pinnedRoomId===roomId){await new Promise((resolve)=>{let settled=false;const done=()=>{if(!settled){settled=true;resolve();}};const sent=safeSendMessage({type:"muse-tools-usage-report",usage:Number(value),readAt:new Date().toISOString(),roomId,resetsAt},done);if(sent&&typeof sent.then==="function")sent.then(done,done);setTimeout(done,6000);});}}catch{}}
+      if(value!==null){try{const cfg=await safeStorageGet({museToolsSelfId:""});const selfId=cfg?.museToolsSelfId||"";if(selfId){await new Promise((resolve)=>{let settled=false;const done=()=>{if(!settled){settled=true;resolve();}};const sent=safeSendMessage({type:"muse-tools-usage-report",usage:Number(value),readAt:new Date().toISOString(),selfId,resetsAt},done);if(sent&&typeof sent.then==="function")sent.then(done,done);setTimeout(done,6000);});}}catch{}}
       return value;
     }catch(e){window.__museToolsUsageError=(e?.name||"Error")+": "+(e?.message||e);try{safeStorageGet({museToolsApprovalHistory:[]},(c)=>safeStorageSet({museToolsApprovalHistory:[...(c.museToolsApprovalHistory||[]),{at:Date.now(),text:"사용량 불러오기 실패: "+window.__museToolsUsageError}].slice(-50)}));}catch{} return null;
     }finally{reading=false;window.__museToolsUsageReading=false;window.dispatchEvent(new CustomEvent("muse-tools-usage-done"));if(queued){queued=false;setTimeout(()=>readUsage(),500);}}
@@ -2074,8 +2098,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     museToolsNoticeUrl: "",
     museToolsSettingsPanelPos: null,
     museToolsUsageServer: "",
-    museToolsUsagePinnedRoomId: "",
-    museToolsUsagePinnedRoomName: "",
+    museToolsSelfId: "",
+    museToolsSelfName: "",
     mainMuseNudgeEnabled: false,
     mainMuseIdleMinutes: 10,
     mainMuseNudgeMessage: "",
@@ -2475,119 +2499,48 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       el("span", "flex:none;white-space:nowrap", "실패"), failLimitInput, el("span", "flex:none;white-space:nowrap", "회"),
       el("span", "flex:none;white-space:nowrap", "재시도"), retryMinutesInput, el("span", "flex:none;white-space:nowrap", "분"));
     usageBox.appendChild(retryRow);
-    // 사용량 전송 아래 한 줄: 왼쪽부터 방 이름 실제 방 이름 · 사이드 채팅 ID
-    // 실제 ID 앞부분 · 고정 버튼 · 이름표 저장 성공 문구 순서로 표시한다.
-    // 방 이름은 상단 hatch-chat-switcher-trigger 버튼에서 그 순간 값으로 가져온다.
-    const usageRoomSnapshot = () => {
-      const id = (location.pathname.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/i) || [location.pathname])[0];
-      // 방 이름은 상단 hatch-chat-switcher-trigger 버튼의 실제 방 이름을
-      // 그 순간 실시간으로 읽는다. 탭 제목·왼쪽 방 목록은 쓰지 않는다.
-      const trigger = document.querySelector(
-        '[data-testid="hatch-chat-switcher-trigger"], #hatch-chat-switcher-trigger, '
-        + '.hatch-chat-switcher-trigger, button[data-testid*="chat-switcher-trigger"]');
-      let name = "";
-      if (trigger && !trigger.closest("#muse-tools-settings-panel")) {
-        const raw = [trigger.innerText, trigger.textContent,
-          trigger.getAttribute?.("aria-label"), trigger.getAttribute?.("title")].filter(Boolean);
-        for (const value of raw) {
-          for (const line of String(value).split(/\n+/)) {
-            const cleaned = clean(line)
-              .replace(/^(채팅|대화|방)\s*[:：]\s*/, "")
-              .replace(/\s*(채팅 전환|대화 전환|방 전환|switch chat|change chat)\s*$/i, "")
-              .replace(/[\s⌄⌃▾▴▼▲›»]+$/, "").trim();
-            if (cleaned && cleaned !== id && !/^[0-9a-f-]{20,}$/i.test(cleaned)) { name = cleaned; break; }
-          }
-          if (name) break;
-        }
+    // 내 이름 선택: 고른 이름에 붙은 ID가 자기 ID가 되고, 어느 방에서
+    // 사용량을 읽든 그 ID로 전송한다. 선택 전에는 전송하지 않는다.
+    const selfRow = el("div", "display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin:8px 0 0;font-size:12px;color:#bbb");
+    selfRow.id = "muse-tools-self-row";
+    const selfSelect = document.createElement("select");
+    selfSelect.id = "muse-tools-self-select";
+    selfSelect.style.cssText = "padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee;font-size:12px";
+    const selfHint = el("span", "flex:none;white-space:nowrap;color:#ffd479", "");
+    selfRow.append(el("span", "flex:none;white-space:nowrap", "내 이름"), selfSelect, selfHint);
+    usageBox.appendChild(selfRow);
+    let selfId = cfg.museToolsSelfId || "";
+    let selfName = cfg.museToolsSelfName || "";
+    const refreshSelfSelect = (entries) => {
+      const named = (entries || []).filter(([id, row]) => String(row?.name || row?.label || "").trim() && !String(id).startsWith("__missing__:"));
+      selfSelect.replaceChildren();
+      const blank = document.createElement("option");
+      blank.value = ""; blank.textContent = "선택하세요";
+      selfSelect.appendChild(blank);
+      for (const [id, row] of named) {
+        const opt = document.createElement("option");
+        opt.value = String(id);
+        opt.textContent = String(row.name || row.label).trim();
+        selfSelect.appendChild(opt);
       }
-      return { id, name: name || "없음" };
-    };
-    const pinnedRoomRow = el("div", "display:flex;align-items:center;justify-content:flex-start;gap:6px;flex-wrap:nowrap;margin:8px 0 0;font-size:12px;color:#bbb");
-    pinnedRoomRow.id = "muse-tools-usage-pinned-room-row";
-    const usageRoomNameField = el("span", "flex:none;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#eee", "없음");
-    const usageRoomIdField = el("span", "flex:none;white-space:nowrap;color:#eee", "");
-    const pinRoomButton = el("button", "flex:none;margin:0;padding:4px 10px;border:1px solid #555;border-radius:6px;background:#333;color:#fff;cursor:pointer", "고정");
-    pinRoomButton.type = "button";
-    pinRoomButton.title = "이 방을 사용량 전송 방으로 고정";
-    // 고정 줄 끝 이름표 저장 성공 문구: 저장에 성공했을 때만 가운데점과 함께 줄 끝에 붙인다.
-    const pinLabelSavedField = el("span", "flex:none;white-space:nowrap;color:#9fd89f", "");
-    const pinButtonSeparator = el("span", "flex:none;white-space:nowrap", "·");
-    // 전송 대상 표시는 저장된 고정 방만 보여준다. 다른 방에서 설정을 열거나
-    // 방을 옮겨도 바뀌지 않고, 아래 고정 버튼을 직접 눌렀을 때만 바뀐다.
-    const refreshPinnedRoomRow = () => {
-      const snapshot = usageRoomSnapshot();
-      safeStorageGet({ museToolsUsagePinnedRoomId: "", museToolsUsagePinnedRoomName: "" }, (stored) => {
-        if (!pinnedRoomRow.isConnected) return;
-        const pinnedRoomId = stored?.museToolsUsagePinnedRoomId || "";
-        const targetId = pinnedRoomId || snapshot.id;
-        const targetName = pinnedRoomId
-          ? (stored?.museToolsUsagePinnedRoomName || "고정된 방")
-          : snapshot.name;
-        usageRoomNameField.textContent = targetName;
-        usageRoomNameField.title = targetName;
-        usageRoomIdField.textContent = targetId.slice(0, 8);
-        usageRoomIdField.title = targetId;
-        const pinned = pinnedRoomId === snapshot.id;
-        pinRoomButton.textContent = pinned ? "고정됨" : (pinnedRoomId ? "이 방으로 변경" : "고정");
-        pinRoomButton.style.display = pinned ? "none" : "";
-        pinButtonSeparator.style.display = pinned ? "none" : "";
-      });
-      return snapshot;
-    };
-    // 삭제 실패는 최근 기록에 이유와 함께 남긴다.
-    const recordUsageDeleteFailure = async (id, res) => {
-      try {
-        const text = `사용량 행 삭제 실패: ${String(id).slice(0, 8)} 이유: ${res?.reason || "연결 실패"}${res?.detail ? " (" + res.detail + ")" : ""}`;
-        const cfg = await safeStorageGet({ museToolsApprovalHistory: [] });
-        const history = cfg?.museToolsApprovalHistory || [];
-        if (history[history.length - 1]?.text === text) return;
-        await safeStorageSet({ museToolsApprovalHistory: [...history, { at: Date.now(), text }].slice(-50) });
-      } catch {}
-    };
-    pinRoomButton.addEventListener("click", async () => {
-      const snapshot = refreshPinnedRoomRow();
-      const prev = await safeStorageGet({ museToolsUsagePinnedRoomId: "", museToolsUsagePinnedRoomName: "" });
-      const prevId = prev?.museToolsUsagePinnedRoomId || "";
-      if (prevId && prevId !== snapshot.id) {
-        // 이전 고정 ID 행의 이름표를 새 ID로 옮긴 뒤 이전 행을 삭제한다.
-        const names = {};
-        let movedLabel = "";
-        for (const input of namesBox.querySelectorAll("input[data-muse-tools-name-input]")) {
-          const label = input.value.trim();
-          if (!label) continue;
-          if (input.dataset.id === prevId) movedLabel = label;
-          else names[input.dataset.id] = label;
-        }
-        if (movedLabel && !names[snapshot.id]) names[snapshot.id] = movedLabel;
-        if (movedLabel) {
-          try {
-            const namesRes = await safeSendMessage({ type: "muse-tools-usage-names-post", bases: [namesBase || usageBases()[0]], names });
-            if (namesRes?.ok) pinLabelSavedField.textContent = "· 이름표를 저장했습니다.";
-          } catch {}
-        }
-        try {
-          const res = await safeSendMessage({ type: "muse-tools-usage-delete-post", bases: [namesBase || usageBases()[0]], id: prevId });
-          if (!res?.ok) await recordUsageDeleteFailure(prevId, res);
-        } catch (e) { await recordUsageDeleteFailure(prevId, { reason: "연결 실패", detail: e?.message || String(e) }); }
+      if (selfId && !named.some(([id]) => String(id) === selfId)) {
+        const opt = document.createElement("option");
+        opt.value = selfId; opt.textContent = selfName || selfId.slice(0, 8);
+        selfSelect.appendChild(opt);
       }
-      await safeStorageSet({ museToolsUsagePinnedRoomId: snapshot.id,
-        museToolsUsagePinnedRoomName: snapshot.name === "없음" ? "" : snapshot.name });
-      pinRoomButton.textContent = "고정됨";
-      pinRoomButton.style.display = "none";
-      pinButtonSeparator.style.display = "none";
-      refreshPinnedRoomRow();
-      say("이 방에서만 사용량을 보냅니다.");
-      // 새 ID 고정 뒤에는 바로 사용량을 읽어 보내고 표를 새로고침한다.
-      try { await window.__museToolsUsage?.read?.(true); } catch {}
-      try { await loadNames(); } catch {}
+      selfSelect.value = selfId;
+      selfHint.textContent = selfId ? "" : "선택 전에는 사용량을 보내지 않습니다";
+    };
+    refreshSelfSelect([]);
+    selfSelect.addEventListener("change", async () => {
+      selfId = selfSelect.value;
+      selfName = selfId ? (selfSelect.selectedOptions[0]?.textContent || "") : "";
+      await safeStorageSet({ museToolsSelfId: selfId, museToolsSelfName: selfName });
+      refreshSelfSelect([...selfSelect.options].slice(1).map((o) => [o.value, { name: o.textContent }]));
+      say(selfId ? `내 이름을 ${selfName}으로 정했습니다.` : "내 이름 선택을 지웠습니다.");
+      if (selfId) { try { await window.__museToolsUsage?.read?.(true); } catch {} }
+      loadNames();
     });
-    pinnedRoomRow.append(
-      el("span", "flex:none;white-space:nowrap", "방 이름"), usageRoomNameField,
-      el("span", "flex:none;white-space:nowrap", "·"),
-      el("span", "flex:none;white-space:nowrap", "사이드 채팅 ID"), usageRoomIdField,
-      pinButtonSeparator, pinRoomButton, pinLabelSavedField);
-    usageBox.appendChild(pinnedRoomRow);
-    refreshPinnedRoomRow();
     const permitButton = el("button", "flex:none;margin:0;padding:5px 12px;border:1px solid #89749b;border-radius:6px;background:#4b3a58;color:#fff;cursor:pointer", "허락 받기");
     permitButton.type = "button";
     permitButton.addEventListener("click", async () => {
@@ -2657,7 +2610,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")}`;
       } catch { return ""; }
     };
-    // 사이드 채팅 ID를 누르면 설정 화면 안에 플로팅 확인 창을 띄운다.
+    // ID를 누르면 설정 화면 안에 플로팅 확인 창을 띄운다.
     // 확인을 눌렀을 때만 서버에 삭제를 보낸다. 취소하면 아무것도 보내지 않는다.
     let usageDeleteConfirm = null;
     function showUsageDeleteConfirm(id) {
@@ -2705,7 +2658,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           const res = await safeSendMessage({ type: "muse-tools-usage-names-get", bases: [base] });
           if (!res?.ok) { noteReason(base, res?.reason || "connection", res?.detail); continue; }
           const rawData = res.data;
-          const data = mergeNamesUsageRows(rawData?.data && typeof rawData.data === "object" && rawData.usage === undefined && rawData.names === undefined ? rawData.data : rawData);
+          const data = window.__museToolsMergeNamesUsageRows(rawData?.data && typeof rawData.data === "object" && rawData.usage === undefined && rawData.names === undefined ? rawData.data : rawData);
           const normalizeRow = (row) => (row && typeof row === "object" ? row : { value: row });
           const entries = (Array.isArray(data)
             ? data.map((row, index) => [row?.id || row?.address || row?.url || row?.key || row?.name || row?.label || String(index), normalizeRow(row)])
@@ -2717,13 +2670,13 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
             continue;
           }
           namesBase = res.base || base;
-          // 자기 행 판정은 이름표가 아니라 채팅 ID 기준이다.
-          // 고정된 전송 대상이 있으면 그 방만, 없으면 현재 방만 자기 행이다.
-          let selfId = usageRoomSnapshot().id;
+          // 자기 행 판정은 선택한 자기 ID 기준이다. 방 주소 ID는 쓰지 않는다.
           try {
-            const stored = await safeStorageGet({ museToolsUsagePinnedRoomId: "" });
-            if (stored?.museToolsUsagePinnedRoomId) selfId = stored.museToolsUsagePinnedRoomId;
+            const stored = await safeStorageGet({ museToolsSelfId: "", museToolsSelfName: "" });
+            selfId = stored?.museToolsSelfId || "";
+            selfName = stored?.museToolsSelfName || selfName;
           } catch {}
+          refreshSelfSelect(entries);
           const selfIds = new Set([selfId]);
           const isSelfRow = (id) => selfIds.has(String(id));
           // 표시 순서는 서버 저장 displayOrder 값으로만 정한다(이름·순서 하드코딩 금지).
@@ -2773,7 +2726,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           const table = el("table", "width:100%;border-collapse:collapse;font-size:12px");
           table.id = "muse-tools-employee-table";
           const headRow = document.createElement("tr");
-          for (const text of ["순서", "이름", "사용량", "리셋", "사이드 채팅 ID", "초대 링크", "연결 상태"]) {
+          for (const text of ["순서", "이름", "사용량", "리셋", "ID", "초대 링크", "연결 상태"]) {
             headRow.appendChild(el("th", "text-align:left;border-bottom:1px solid #444;padding:3px 4px;color:#bbb;white-space:nowrap", text));
           }
           table.appendChild(headRow);
@@ -2860,10 +2813,10 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
             const raw = row?.value ?? row?.usage ?? "";
             const value = el("td", "padding:3px 4px;white-space:nowrap", raw === "" ? "" : String(Number(raw)));
             const reset = el("td", "padding:3px 4px;color:#bbb;white-space:nowrap", resetDateText(row?.resetsAt));
-            // 사이드 채팅 ID는 앞자리(8자)만 표시하고, 마우스를 올리면 툴팁으로 전체 ID를 보인다.
+            // ID는 앞자리(8자)만 표시하고, 마우스를 올리면 툴팁으로 전체 ID를 보인다.
             const addr = el("td", "padding:3px 4px;white-space:nowrap;color:" + (self ? "#fff" : "#999") + ";cursor:pointer;text-decoration:underline", (String(id).startsWith("__missing__:") ? "미등록" : String(id).slice(0, 8)));
             addr.title = String(id);
-            addr.dataset.museToolsSideChatId = String(id);
+            addr.dataset.museToolsPersonId = String(id);
             addr.setAttribute("aria-label", String(id) + " (눌러서 삭제)");
             addr.addEventListener("click", () => showUsageDeleteConfirm(id));
             // 초대 링크: 설정 화면에 링크 글자를 표시하지 않는다. 등록 여부와 버튼만 보인다.
@@ -2955,7 +2908,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       const reasonText = { permission: "허락 없음", connection: "연결 실패", empty: "빈 응답", "no-response": "뒷단 응답 없음", timeout: "시간 초과", http: "서버 오류 응답", parse: "응답 해석 실패" };
       const reasons = failReasons.map((r) => r.replace(/: ([a-z-]+)/, (m, code) => ": " + (reasonText[code] || code))).join(" / ") || "연결 실패";
       namesBox.replaceChildren(el("p", "color:#bbb;font-size:12px",
-        "사원 현황을 불러오지 못했습니다. 이유: " + + reasons + (failReasons.some((r) => r.includes(": permission")) ? " — 허락 받기 버튼을 눌러 주세요." : "")));
+        "사원 현황을 불러오지 못했습니다. 이유: " + reasons + (failReasons.some((r) => r.includes(": permission")) ? " — 허락 받기 버튼을 눌러 주세요." : "")));
       refreshPermitButton();
     }
     // 사용량 아이콘을 누르면 읽기·전송 완료 직후 서버 표를 즉시 다시 읽어 적용한다.
@@ -3196,11 +3149,9 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       el("span", "flex:none;white-space:nowrap", "·"), autoUpdateCheckField);
     bodyBox.append(autoUpdatePeriodRow, status);
     refreshAutoUpdateInfo();
-    refreshPinnedRoomRow();
     if (panelLiveTimer) clearInterval(panelLiveTimer);
     panelLiveTimer = setInterval(() => {
       if (!panel?.isConnected) { clearInterval(panelLiveTimer); panelLiveTimer = null; return; }
-      refreshPinnedRoomRow();
       refreshAutoUpdateInfo();
     }, 500);
     try {

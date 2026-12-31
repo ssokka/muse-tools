@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.49
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.49 확장 프로그램 Tampermonkey판)
+// @version      1.130.50
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.50 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.49 Tampermonkey판
+ * muse-tools 1.130.50 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -63,7 +63,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.49";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.50";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1774,7 +1774,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.49",
+    version: "1.130.50",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -2554,7 +2554,15 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           variants.set(row.name, row.id);
           if (row.name !== "팀장") variants.set(row.name + "사원", row.id);
         }
+        variants.set("딸래미", "3");
+        variants.set("딸래미사원", "3");
         const found = new Set();
+        // 아바타 버튼의 aria-label이 이 창의 뮤즈 이름이다.
+        try {
+          const avatar = document.querySelector("[data-hatch-avatar-interaction][aria-label]");
+          const id = variants.get((avatar?.getAttribute("aria-label") || "").trim());
+          if (id) found.add(id);
+        } catch {}
         const scanText = (text) => {
           if (!text || text.length > 2000000) return;
           for (const m of String(text).matchAll(/"(?:name|assistantName|museName|displayName|agentName)"\s*:\s*"([^"]{1,30})"/g)) {

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.88
+// @version      1.130.89
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -632,7 +632,7 @@
 const SHARED_FOLDER_CHECK = "muse-tools-shared-folder-version-check";
 const WAKE_CHECK = "muse-tools-wake-check";
 const AUTO_UPDATE_CHECK = "muse-tools-auto-update-check";
-const AUTO_UPDATE_PERIOD_MINUTES = 15; // 확인 주기 기본값 15분, 설정에서 바꾼다
+const AUTO_UPDATE_PERIOD_MINUTES = 1; // 확인 주기 기본값 15분, 설정에서 바꾼다
 const AUTO_UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/manifest.json";
 const AUTO_UPDATE_SCRIPT_URL = "https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/muse-tools.user.js";
 
@@ -852,6 +852,7 @@ ensureSharedFolderCheck();
 ensureWakeCheck();
 ensureAutoUpdateCheck();
 checkAutoUpdate(); // 새로고침·창을 열 때도 바로 확인해 새 버전을 적용한다
+setInterval(checkAutoUpdate, 30000); // 30초마다 확인해 여덟 창 모두 빨리 자동으로 업데이트한다
 refreshMusePagesOnVersionChange();
 
 const DEFAULT_USAGE_SERVER = "https://center.tailf3bf7b.ts.net";
@@ -2273,7 +2274,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     museToolsUsageRetryMinutes: 30,
     museToolsUsageCheckMinutes: 15,
     museToolsAutoUpdateEnabled: true,
-    museToolsAutoUpdateCheckMinutes: 15,
+    museToolsAutoUpdateCheckMinutes: 1,
     museToolsAutoUpdateLastCheckAt: 0,
     museToolsAutoUpdateLatestVersion: "",
     museToolsRecentRecordLimit: 10,

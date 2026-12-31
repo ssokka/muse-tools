@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.102
+// @version      1.130.103
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -2419,7 +2419,14 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       // [연결 지시] 대상: 상대 초대 링크 열기 — 채팅에 넣지 않고 대상 창만 상대 링크를 현재 창에 띄운다.
       const connectCmd = content.match(/^\[연결 지시\]\s*(\S+):\s*(\S+)\s*초대 링크 열기/);
       if (connectCmd) {
+        // 같은 창의 여러 탭이 같은 링크를 반복해 열지 않게 먼저 찜한다.
+        await safeStorageSet({ museToolsBroadcastClaim: { id: broadcastId, tab: broadcastTabId, at: Date.now() } });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const claimCheck = await safeStorageGet({ museToolsBroadcastClaim: null });
+        if (claimCheck?.museToolsBroadcastClaim?.tab !== broadcastTabId) return;
         await safeStorageSet({ museToolsBroadcastLastId: broadcastId });
+        // 만료 화면에서는 링크를 다시 열지 않는다.
+        if (/(만료|이미 사용|유효하지 않)/.test(clean(document.body?.innerText || ""))) return;
         // 사원 목록은 다른 블록 안 변수라 여기서 못 쓴다. 서버에서
         // 직접 받아 아바타 이름으로 내가 대상인지 확인한다.
         const avatarName = clean(document.querySelector("[data-hatch-avatar-interaction][aria-label]")?.getAttribute("aria-label") || "");

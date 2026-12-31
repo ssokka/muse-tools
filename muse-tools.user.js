@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.101
+// @version      1.130.102
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -1760,6 +1760,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         && row.name && pageText.includes(String(row.name)));
       if (counterpart0 && /기다리는 중|연결/.test(pageText)
         && clickOnce(safetyDone, `초대 완료 자동 클릭: ${counterpart0.name}`)) {
+        setTimeout(() => history.back(), 800);
+        return true;
+      }
+    }
+    // 연결이 끝난 Muse 네트워크 화면에서는 뒤로 가기를 한 번 한다.
+    // 같은 화면에서 반복하지 않게 주소별로 한 번만 한다.
+    if (/connections|network/.test(location.pathname)) {
+      const pageText2 = clean(document.body?.innerText || "");
+      const doneCounterpart = registeredDirectory.find((row) => String(row.id) !== String(selfId0)
+        && row.name && pageText2.includes(String(row.name)));
+      const backKey = "museToolsInviteBack:" + location.pathname;
+      if (doneCounterpart && /연결됐|연결 완료|연결됨|connected/i.test(pageText2)
+        && !sessionStorage.getItem(backKey)) {
+        sessionStorage.setItem(backKey, "1");
         setTimeout(() => history.back(), 800);
         return true;
       }

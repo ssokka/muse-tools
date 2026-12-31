@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.76
+// @version      1.130.77
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -1563,13 +1563,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         registeredDirectory = rows.map((row) => ({
           id: String(row.id || ""), name: String(row.name || ""),
           hasInviteLink: Boolean(String(row.inviteLink || row.invite_link || "").trim()),
+          inviteLink: String(row.inviteLink || row.invite_link || "").trim(),
           connections: Array.isArray(row.connections) ? row.connections.map(String) : [],
           invites: Array.isArray(row.invites) ? row.invites.map(String) : []
         })).filter((row) => row.id);
-        safeStorageSet({ museToolsRegisteredDirectory: registeredDirectory });
+        safeStorageSet({ museToolsRegisteredDirectory: registeredDirectory.map(({ inviteLink, ...rest }) => rest) });
       } catch {}
     })();
   }
+
+  const INVITE_FLOW_KEY = "museToolsInviteFlow";
+  const inviteFlow = () => { try { return JSON.parse(sessionStorage.getItem(INVITE_FLOW_KEY) || "null"); } catch { return null; } };
+  const setInviteFlow = (v) => { try { v ? sessionStorage.setItem(INVITE_FLOW_KEY, JSON.stringify(v)) : sessionStorage.removeItem(INVITE_FLOW_KEY); } catch {} };
   function scanInvites() {
     if (!inviteAutoAccept || globalPaused) return false;
     refreshRegisteredDirectory();
@@ -1638,6 +1643,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         } catch {}
       }
       if (!/^연결 요청 검토$/.test(title)) continue; // 초대 설정은 링크 공유라 누르지 않는다
+      if (button.dataset?.pelClick !== "chat_pairing_launcher_click") continue; // HTML 표시 형식만
       if (Date.now() - (inviteLauncherClickedAt[title] || 0) < 60000) continue;
       inviteLauncherClickedAt[title] = Date.now();
       if (clickOnce(button, `초대장 승인 자동 허용: ${title}`)) return true;
@@ -1649,7 +1655,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const counterpart0 = registeredDirectory.find((row) => String(row.id) !== String(selfId0)
         && row.hasInviteLink && row.name && pageText.includes(String(row.name)));
       if (counterpart0 && /기다리는 중|연결/.test(pageText)
-        && clickOnce(safetyDone, `초대 완료 자동 클릭: ${counterpart0.name}`)) return true;
+        && clickOnce(safetyDone, `초대 완료 자동 클릭: ${counterpart0.name}`)) {
+        setInviteFlow(null);
+        setTimeout(() => history.back(), 800);
+        return true;
+      }
     }
     // 네트워크 활동의 검토 버튼: aria-label이 "상대이름님의 초대 검토"다.
     const reviewAliases = {};
@@ -1669,9 +1679,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const selfRow = registeredDirectory.find((row) => String(row.id) === String(selfId));
     const connectedIds = new Set((selfRow?.connections || []).map(String));
     const buttons = findButtons(CLICKABLE)
-      .filter((button) => (button.dataset?.pelClick === "settings_trusted_network_accept_invitation_click"
-        || /^(수락|연결|연결하기|확인|허용|참여|참여하기)$/.test(labelOf(button)))
-        && !INVITE_NEVER_RE.test(labelOf(button)));
+      .filter((button) => button.dataset?.pelClick === "settings_trusted_network_accept_invitation_click"
+        && labelOf(button) === "수락");
     for (const button of buttons) {
       const card = inviteCardOf(button);
       const analyzedAccept = button.dataset?.pelClick === "settings_trusted_network_accept_invitation_click"
@@ -1689,13 +1698,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!counterpart && !analyzedAccept) continue;
       // 이미 연결된 쌍은 건너뛴다. 서버 기록과 화면의 네트워크 목록을 같이 본다.
       const networkListed = [...document.querySelectorAll('[data-testid*="pairing"],[data-testid*="connection"],[data-testid*="network"]')]
-        .some((node) => { const t = clean(node.innerText || node.textContent || ""); return t.includes(String(counterpart.name)) && /연결됨|connected/i.test(t); });
-      if (connectedIds.has(String(counterpart.id)) || networkListed
-        || (counterpart.connections || []).map(String).includes(String(selfId))) continue;
+        .some((node) => { const t = clean(node.innerText || node.textContent || ""); return counterpart && t.includes(String(counterpart.name)) && /연결됨|connected/i.test(t); });
+      if (counterpart && (connectedIds.has(String(counterpart.id)) || networkListed
+        || (counterpart.connections || []).map(String).includes(String(selfId)))) continue;
       if (!clickOnce(button, `초대장 승인 자동 허용: ${counterpart?.name || headingName || ""}`)) continue;
-      if (location.pathname.startsWith("/connections")) {
-        setTimeout(() => { try { window.close(); } catch {} }, 3000);
-      }
+      const flow0 = inviteFlow();
+      if (flow0) setInviteFlow({ ...flow0, stage: "done" });
       // 연결 쌍을 서버에 남긴다. 링크는 보내지 않는다.
       if (!counterpart) return true;
       try {
@@ -1710,10 +1718,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       } catch {}
       counterpart.connections = [...new Set([...(counterpart.connections || []), selfId])];
       if (selfRow) selfRow.connections = [...new Set([...(selfRow.connections || []), String(counterpart.id)])];
-      returnToWorkRoomUntil = Date.now() + 30000;
-      returnToWorkRoomClicked = false;
-      setTimeout(returnToWorkRoom, 800);
+      // 완료 버튼을 누른 뒤 뒤로 간다. 완료가 안 뜨면 10초 뒤 뒤로 간다.
+      setTimeout(() => { const f = inviteFlow(); if (f && f.stage === "done") { setInviteFlow(null); history.back(); } }, 10000);
       return true;
+    }
+
+    // 순서 1: 초대 링크를 새 탭이 아니라 현재 창에 띄운다.
+    const flow = inviteFlow();
+    if (!flow || Date.now() - (flow.at || 0) > 300000) {
+      const selfRow1 = registeredDirectory.find((row) => String(row.id) === String(selfId0));
+      const target = registeredDirectory.find((row) => String(row.id) !== String(selfId0)
+        && row.inviteLink
+        && !(selfRow1?.connections || []).map(String).includes(String(row.id))
+        && !(row.connections || []).map(String).includes(String(selfId0))
+        && Date.now() - Number(sessionStorage.getItem("museToolsInviteTried:" + row.id) || 0) >= 300000);
+      if (target && !location.href.startsWith(target.inviteLink)) {
+        try { sessionStorage.setItem("museToolsInviteTried:" + target.id, String(Date.now())); } catch {}
+        setInviteFlow({ otherId: String(target.id), stage: "review", at: Date.now() });
+        record(`초대 링크 현재 창 열기: ${target.name}`);
+        location.href = target.inviteLink;
+        return true;
+      }
     }
     return false;
   }
@@ -2221,6 +2246,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     museToolsAutoUpdateLatestVersion: "",
     museToolsRecentRecordLimit: 10,
     museToolsOptionAutoSelectEnabled: true,
+    museToolsInviteAutoAcceptEnabled: true,
     museToolsUsageFailCount: 0,
     museToolsUsageAutoOff: false,
     museToolsNoticeUrl: "",
@@ -3107,7 +3133,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
                 if (!self && !alreadyConnected) {
                   const connectButton = smallButton("연결");
                   connectButton.title = "초대 링크 열기";
-                  connectButton.addEventListener("click", () => { window.open(inviteLink, "_blank", "noopener"); });
+                  connectButton.addEventListener("click", () => { location.href = inviteLink; });
                   inviteCell.appendChild(connectButton);
                 }
               }
@@ -3146,7 +3172,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
                   }
                   const link = inviteLinkOf.get(item.id) || "";
                   if (!link) { say(`${label} 초대 링크가 미등록이라 수동 연결을 시작할 수 없습니다.`); return; }
-                  window.open(link, "_blank", "noopener");
+                  location.href = link;
                   const res = await safeSendMessage({ type: "muse-tools-invites-post", bases: [namesBase || usageBases()[0]], id: selfId, otherId: item.id, invited: true });
                   say(res?.ok ? `${label} 수동 연결을 시작했습니다. 초대 중으로 표시합니다.` : "초대 기록 저장에 실패했습니다.");
                   if (res?.ok) loadNames();

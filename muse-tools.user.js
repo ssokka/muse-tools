@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.46
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.46 확장 프로그램 Tampermonkey판)
+// @version      1.130.47
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.47 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.46 Tampermonkey판
+ * muse-tools 1.130.47 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -63,7 +63,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.46";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.47";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1774,7 +1774,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.46",
+    version: "1.130.47",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -2544,6 +2544,52 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       .map((name, index) => ({ id: String(index + 1), name }));
     const cachedDirectory = (cfg.museToolsRegisteredDirectory || []).filter((row) => row?.id && row?.name);
     refreshSelfSelect((cachedDirectory.length ? cachedDirectory : fallbackDirectory).map((row) => [row.id, row]));
+    // 내 이름 자동 매칭: 이름=번호 표를 이용해 이 창의 뮤즈 이름을 찾아
+    // 선택 없이 자기 ID를 정한다. 저장소와 같은 주소 API 응답에서
+    // 이름 항목만 읽고, 하나만 맞을 때 저장한다.
+    if (!selfId) {
+      (async () => {
+        const variants = new Map();
+        for (const row of fallbackDirectory) {
+          variants.set(row.name, row.id);
+          if (row.name !== "팀장") variants.set(row.name + "사원", row.id);
+        }
+        const found = new Set();
+        const scanText = (text) => {
+          if (!text || text.length > 2000000) return;
+          for (const m of String(text).matchAll(/"(?:name|assistantName|museName|displayName|agentName)"\s*:\s*"([^"]{1,30})"/g)) {
+            const id = variants.get(m[1].trim());
+            if (id) found.add(id);
+          }
+        };
+        try {
+          for (const store of [localStorage, sessionStorage]) {
+            for (let i = 0; i < store.length; i++) {
+              const key = store.key(i);
+              if (key && !key.startsWith("museTools")) scanText(store.getItem(key));
+            }
+          }
+        } catch {}
+        for (const path of ["/api/me", "/api/profile", "/api/user", "/api/session", "/api/auth/session"]) {
+          if (found.size) break;
+          try {
+            const res = await fetch(path, { headers: { Accept: "application/json" } });
+            if (res.ok) scanText(await res.text());
+          } catch {}
+        }
+        if (found.size === 1) {
+          selfId = [...found][0];
+          selfName = fallbackDirectory.find((row) => row.id === selfId)?.name || "";
+          await safeStorageSet({ museToolsSelfId: selfId, museToolsSelfName: selfName });
+          refreshSelfSelect(fallbackDirectory.map((row) => [row.id, row]));
+          say(`내 이름을 ${selfName}으로 자동 정했습니다.`);
+          try { await window.__museToolsUsage?.read?.(true); } catch {}
+          loadNames();
+        } else {
+          selfHint.textContent = "자동으로 못 찾아 직접 골라 주세요";
+        }
+      })();
+    }
     selfSelect.addEventListener("change", async () => {
       selfId = selfSelect.value;
       selfName = selfId ? (selfSelect.selectedOptions[0]?.textContent || "") : "";

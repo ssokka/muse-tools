@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.89
+// @version      1.130.90
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -1683,6 +1683,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (selfRow0 && registeredDirectory.filter((row) => String(row.id) !== String(selfId0))
       .every((row) => (selfRow0.connections || []).map(String).includes(String(row.id))
         || (row.connections || []).map(String).includes(String(selfId0)))) return false;
+    // 만료·이미 사용된 초대는 다시 누르지 않는다.
+    if (/초대.*(만료|이미 사용|사용됨)|만료된 초대|유효하지 않은 초대/.test(clean(document.body?.innerText || ""))) return false;
     // 초대 설정·연결 요청 검토 버튼(분석된 표시)을 먼저 눌러 검토 화면을 연다.
     // 같은 이름 버튼은 60초에 한 번만 눌러 화면이 반복해서 열리지 않게 한다.
     for (const button of findButtons(CLICKABLE)) {

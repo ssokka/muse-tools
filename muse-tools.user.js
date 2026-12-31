@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.98
+// @version      1.130.99
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -1622,6 +1622,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     const selfId0 = selfIdForInvite;
     if (!selfId0) return false; // 이름 선택 전에는 초대 자동 수락을 하지 않는다
+    // 만료·이미 사용된 초대 화면에서는 어떤 버튼도 누르지 않는다.
+    // 문구가 초대라는 말 없이 나와도 잡히게 만료·사용됨·유효하지 않음을 본다.
+    if (/(만료|이미 사용|사용된 링크|유효하지 않)/.test(clean(document.body?.innerText || ""))) return false;
     // 연결된 친구 목록이 보이면 실제 연결 상태로 서버 표를 맞춘다.
     const strip = document.querySelector('[data-testid="connections-people-strip"]');
     if (!strip && registeredDirectory.length && Date.now() - (window.__museToolsConnFetchAt || 0) > 60000) {
@@ -2508,9 +2511,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         const tokenHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
         const reg = await safeSendMessage({ type: "muse-tools-msg-register", id: selfId, tokenHash });
         if (!reg?.ok) {
-          safeSendMessage({ type: "muse-tools-approval-card-stuck-report",
-            label: "msg-register 실패 " + JSON.stringify(reg || {}).slice(0, 200),
-            roomId: location.pathname, cardVisibleMs: 0, reloadCount: 0, at: new Date().toISOString() });
+          // 같은 창의 다른 탭이 먼저 등록한 경우(409)는 이 탭에서 반복 시도하지 않는다.
+          if (reg?.status === 409) await safeStorageSet({ museToolsMsgRegistered: true });
           return;
         }
         await safeStorageSet({ museToolsMsgRegistered: true });

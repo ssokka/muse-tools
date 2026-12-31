@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.31
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.31 확장 프로그램 Tampermonkey판)
+// @version      1.130.33
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.33 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.31 Tampermonkey판
+ * muse-tools 1.130.33 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -63,7 +63,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.31";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.33";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -925,6 +925,48 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
+
+  // names(여덟 이름 등록 목록)와 usage(사용량)가 따로 오면 ID로 합친다.
+  // 이름만 있고 사용량이 없는 행도 표·연결 상태·남은 쌍에 남아야 하므로
+  // usage만 골라 쓰지 않는다. 이름·역할 목록은 코드에 박지 않고 응답 순서 그대로 쓴다.
+  function mergeNamesUsageRows(data) {
+    const byId = new Map();
+    const put = (id, row) => {
+      const key = String(id || row?.id || "");
+      if (!key) return;
+      const base = byId.get(key) || { id: key };
+      const src = row && typeof row === "object" ? row : { value: row };
+      for (const [k, v] of Object.entries(src)) {
+        if (v === "" || v === null || v === undefined) continue;
+        base[k] = v;
+      }
+      base.id = key;
+      if (!base.name && (src.label || src.displayName)) base.name = src.label || src.displayName;
+      if ((base.value === undefined || base.value === "") && src.usage !== undefined) base.value = src.usage;
+      const reset = src.resetsAt ?? src.resets_at ?? src.resetAt ?? src.reset ?? src.resetDate;
+      if (reset !== undefined && reset !== null && reset !== "") base.resetsAt = reset;
+      byId.set(key, base);
+    };
+    const addAll = (coll, isNames) => {
+      if (Array.isArray(coll)) {
+        for (const row of coll) {
+          if (row && typeof row === "object") put(row.id || row.address || row.url || row.key, row);
+        }
+      } else if (coll && typeof coll === "object") {
+        for (const [id, row] of Object.entries(coll)) {
+          put(id, isNames && typeof row === "string" ? { name: row } : row);
+        }
+      }
+    };
+    if (data && typeof data === "object" && !Array.isArray(data) && (data.names !== undefined || data.usage !== undefined)) {
+      addAll(data.names, true);
+      addAll(data.usage ?? data.rows ?? data.items, false);
+    } else {
+      addAll(data, false);
+    }
+    return [...byId.values()];
+  }
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!["muse-tools-usage-names-get", "muse-tools-usage-names-post", "muse-tools-usage-delete-post", "muse-tools-invite-post", "muse-tools-connections-post", "muse-tools-invites-post", "muse-tools-order-post"].includes(message?.type)) return false;
   (async () => {
@@ -966,8 +1008,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const text = await res.text();
           try { data = text ? JSON.parse(text) : null; }
           catch (e) { failReason = "parse"; failDetail = `${e?.message || e} / 응답 앞부분: ${text.slice(0, 80)}`; continue; }
-          const rows = data?.usage ?? data?.names ?? data?.items ?? data?.rows ?? data?.data ?? data;
-          const count = Array.isArray(rows) ? rows.length : (rows && typeof rows === "object" ? Object.keys(rows).length : 0);
+          const rows = mergeNamesUsageRows(data?.data && typeof data.data === "object" && data.usage === undefined && data.names === undefined ? data.data : data);
+          if (data && typeof data === "object" && !Array.isArray(data)) data.usage = rows;
+          const count = rows.length;
           if (!count) {
             failReason = "empty";
             failDetail = `서버 응답은 왔으나 행 0개, 최상위 항목: ${data && typeof data === "object" ? Object.keys(data).join(",") || "없음" : typeof data}`;
@@ -1487,7 +1530,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.31",
+    version: "1.130.33",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -2173,6 +2216,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
 
     // 사용량 전송 + 사원 현황 표
     const usageBox = section("사원 현황");
+    const usageTitle = usageBox.querySelector("h3");
+    if (usageTitle) usageTitle.id = "muse-tools-employee-title";
     usageBox.appendChild(switchRow("사용량 전송", cfg.museToolsUsageSendEnabled,
       (on) => safeStorageSet({ museToolsUsageSendEnabled: on, museToolsUsageAutoOff: false, museToolsUsageFailCount: 0 })));
     const usagePeriodRow = el("div", "display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin:8px 0;font-size:12px;color:#bbb");
@@ -2380,7 +2425,10 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           if (!Number.isFinite(n) || n <= 0) return "";
           d = new Date(n < 1e12 ? n * 1000 : n);
         } else d = new Date(v);
-        return Number.isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10);
+        if (Number.isNaN(d.getTime())) return "";
+        const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(d);
+        const get = (t) => parts.find((x) => x.type === t)?.value || "";
+        return `${get("year")}-${get("month")}-${get("day")}`;
       } catch { return ""; }
     };
     // 갱신 시각은 지금 시간 형식(YYYY-MM-DD HH:mm:ss) 그대로 한국 시간으로 표시한다.
@@ -2448,7 +2496,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           const res = await safeSendMessage({ type: "muse-tools-usage-names-get", bases: [base] });
           if (!res?.ok) { noteReason(base, res?.reason || "connection", res?.detail); continue; }
           const rawData = res.data;
-          const data = rawData?.usage ?? rawData?.names ?? rawData?.items ?? rawData?.rows ?? rawData?.data ?? rawData;
+          const data = mergeNamesUsageRows(rawData?.data && typeof rawData.data === "object" && rawData.usage === undefined && rawData.names === undefined ? rawData.data : rawData);
           const normalizeRow = (row) => (row && typeof row === "object" ? row : { value: row });
           const entries = (Array.isArray(data)
             ? data.map((row, index) => [row?.id || row?.address || row?.url || row?.key || row?.name || row?.label || String(index), normalizeRow(row)])
@@ -2506,11 +2554,18 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
               }
             }
           }
+          const allConnected = directory.length >= 2 && remainingPairs.length === 0;
+          if (usageTitle) {
+            const titleStatus = el("span", "color:" + (allConnected ? "#9fd89f" : "#999"),
+              remainingPairs.length ? `${remainingPairs.length}쌍 남음` : (allConnected ? "전체 연결 완료" : "연결 기록 없음"));
+            titleStatus.id = "muse-tools-employee-title-status";
+            usageTitle.replaceChildren(document.createTextNode("사원 현황 · "), titleStatus);
+          }
           const summary = el("p", "margin:0 0 6px;font-size:12px;font-weight:700;color:"
-            + (remainingPairs.length ? "#ffd479" : (directory.length >= 2 && directory.some((row) => row.connections.length) ? "#9fd89f" : "#999")),
+            + (allConnected ? "#9fd89f" : "#999"),
             remainingPairs.length
               ? `남은 쌍 ${remainingPairs.length}개: ` + remainingPairs.map(([a, b]) => `${a.name || "이름 없음"}–${b.name || "이름 없음"}`).join(", ")
-              : (directory.length >= 2 && directory.some((row) => row.connections.length) ? "전부 연결 완료" : "연결 기록 없음"));
+              : (allConnected ? "전체 연결 완료" : "연결 기록 없음"));
           summary.id = "muse-tools-connection-summary";
           const table = el("table", "width:100%;border-collapse:collapse;font-size:12px");
           table.id = "muse-tools-employee-table";
@@ -2558,24 +2613,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
               dragId = "";
               saveRowOrder(ids);
             });
-            // 순서: 서버 저장 displayOrder. blur 때 서버로 보내고 표를 다시 정렬한다.
+            // 순서: 입력창 없이 끌기 손잡이와 위아래 버튼으로만 바꾼다(서버 저장 displayOrder).
             const orderCell = el("td", "padding:3px 4px;white-space:nowrap");
-            const orderInput = document.createElement("input");
-            orderInput.type = "number";
-            orderInput.value = (row?.displayOrder ?? row?.display_order ?? "") === null ? "" : String(row?.displayOrder ?? row?.display_order ?? "");
-            orderInput.dataset.museToolsDisplayOrder = "1";
-            orderInput.dataset.id = id;
-            orderInput.title = "표시 순서 (서버 저장)";
-            orderInput.style.cssText = "width:44px;box-sizing:border-box;padding:3px 5px;border:1px solid #555;border-radius:5px;background:#222;color:#eee";
-            orderInput.addEventListener("blur", async () => {
-              const rawOrder = orderInput.value.trim();
-              const displayOrder = rawOrder === "" ? null : Number(rawOrder);
-              if (displayOrder !== null && !Number.isFinite(displayOrder)) { say("순서는 숫자여야 합니다."); return; }
-              const res = await safeSendMessage({ type: "muse-tools-order-post", bases: [namesBase || usageBases()[0]], id, displayOrder });
-              say(res?.ok ? "표시 순서를 저장했습니다." : "표시 순서 저장에 실패했습니다.");
-              if (res?.ok) loadNames();
-            });
-            orderInput.addEventListener("keydown", (e) => { if (e.key === "Enter") orderInput.blur(); });
             const dragHandle = el("span", "cursor:grab;color:#bbb;margin-right:4px;user-select:none", "☰");
             dragHandle.draggable = true;
             dragHandle.title = "끌어서 행 순서 옮기기";
@@ -2586,7 +2625,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
             upButton.addEventListener("click", () => moveRow(id, -1));
             const downButton = smallButton("↓"); downButton.style.padding = "2px 4px"; downButton.title = "아래로 옮기기"; downButton.dataset.museToolsMoveDown = "1";
             downButton.addEventListener("click", () => moveRow(id, 1));
-            orderCell.append(dragHandle, upButton, downButton, orderInput);
+            orderCell.append(dragHandle, upButton, downButton);
             // 이름: 서버 저장·수정. blur 때 이름만 서버로 보낸다.
             const nameCell = el("td", "padding:3px 4px;white-space:nowrap");
             const input = document.createElement("input");

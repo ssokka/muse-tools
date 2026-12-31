@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.48
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.48 확장 프로그램 Tampermonkey판)
+// @version      1.130.49
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.49 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.48 Tampermonkey판
+ * muse-tools 1.130.49 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -63,7 +63,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.48";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.49";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1774,7 +1774,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.48",
+    version: "1.130.49",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -2572,16 +2572,18 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         } catch {}
         try {
           for (const script of document.querySelectorAll("script")) scanText(script.textContent);
-          for (const node of document.querySelectorAll("header, nav, aside, [aria-label]")) {
-            const label = (node.getAttribute?.("aria-label") || "").trim();
-            const id = variants.get(label);
-            if (id) found.add(id);
+          for (const node of document.querySelectorAll("[aria-label], [title], img[alt]")) {
+            for (const attr of ["aria-label", "title", "alt"]) {
+              const label = (node.getAttribute?.(attr) || "").trim();
+              const id = variants.get(label);
+              if (id) found.add(id);
+            }
           }
         } catch {}
         for (const path of ["/api/me", "/api/profile", "/api/user", "/api/session", "/api/auth/session"]) {
           if (found.size) break;
           try {
-            const res = await fetch(path, { headers: { Accept: "application/json" } });
+            const res = await fetch(path, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(2000) });
             if (res.ok) scanText(await res.text());
           } catch {}
         }
@@ -2595,7 +2597,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           loadNames();
         } else {
           window.__museToolsSelfAutoFailed = true;
-          selfHint.textContent = "자동으로 못 찾아 직접 골라 주세요";
+          selfHint.textContent = `자동으로 못 찾아 직접 골라 주세요 (후보 ${found.size}개)`;
         }
       })();
     }

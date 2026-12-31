@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.37
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.37 확장 프로그램 Tampermonkey판)
+// @version      1.130.38
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.38 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.37 Tampermonkey판
+ * muse-tools 1.130.38 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -63,7 +63,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.37";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.38";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -811,7 +811,9 @@ refreshMusePagesOnVersionChange();
 const DEFAULT_USAGE_SERVER = "http://100.90.0.1:18090";
 // 예전에 저장된 center 주소는 기본 IP 주소로 바꿔 표·전송에 쓴다.
 const normalizeUsageServer = (v) => { const s = String(v || "").trim().replace(/\/$/, ""); return s === "http://center:18090" ? DEFAULT_USAGE_SERVER : s; };
+const isUsageRoomId = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v || "").trim());
 async function attemptUsagePost(base, item) {
+  if (!isUsageRoomId(item?.roomId)) return true; // 비UUID·슬래시 경로는 이름 없는 새 행을 만들지 않게 버린다
   try {
     const res = await fetch(base + "/usage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: item.roomId || "", value: item.usage, at: item.readAt, resetsAt: item.resetsAt || null }) });
     return res.ok;
@@ -822,7 +824,7 @@ async function sendUsageReport(report) {
   const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
   const failLimit = Math.max(1, Number(cfg.museToolsUsageFailLimit) || 3);
   const retryMs = Math.max(1, Number(cfg.museToolsUsageRetryMinutes) || 30) * 60000;
-  let queue = [...(cfg.museToolsUsagePending || []), ...(report ? [report] : [])];
+  let queue = [...(cfg.museToolsUsagePending || []), ...(report ? [report] : [])].filter((item) => isUsageRoomId(item?.roomId));
   // 고정 방이 있으면 그 방 사용량만 보낸다. 다른 방 대기분도 보내지 않는다.
   if (cfg.museToolsUsagePinnedRoomId) queue = queue.filter((item) => item?.roomId === cfg.museToolsUsagePinnedRoomId);
   let failCount = Number(cfg.museToolsUsageFailCount) || 0;
@@ -1146,6 +1148,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           if (Array.isArray(r[field])) r[field] = [...new Set(r[field].map((x) => (String(x) === rid ? String(target.id) : String(x))))].filter((x) => x !== String(r.id));
         }
       }
+    }
+    // 이미 생긴 이름 없는 미등록 행(비UUID·슬래시 경로·미등록 UUID 등)은 표에 표시하지 않는다.
+    for (const row of [...byId.values()]) {
+      if (!String(row.name || "").trim()) byId.delete(String(row.id));
     }
     // 실제 자료에 아직 보고가 없는 사원이 빠져 6행만 보이는 경우에도 여덟 행을 유지한다.
     // 자리표시 행은 실제 ID 행이 같은 이름으로 오면 위 put에서 그 행으로 합쳐진다.
@@ -1733,7 +1739,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.37",
+    version: "1.130.38",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -1997,7 +2003,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       lastReadAt=Date.now();
       if(value===null){const err=window.__museToolsUsageError||"값 없음";try{safeStorageGet({museToolsApprovalHistory:[]},(c)=>safeStorageSet({museToolsApprovalHistory:[...(c.museToolsApprovalHistory||[]),{at:Date.now(),text:"사용량 불러오기 실패: "+err}].slice(-50)}));}catch{}}
       setCircleText(value!==null?String(Number(value)):previous);
-      if(value!==null){const roomId=(location.pathname.match(/[0-9a-f]{8}-[0-9a-f-]{27,}/i)||[location.pathname])[0];try{const cfg=await safeStorageGet({museToolsUsagePinnedRoomId:""});const pinnedRoomId=cfg?.museToolsUsagePinnedRoomId||"";if(!pinnedRoomId||pinnedRoomId===roomId){await new Promise((resolve)=>{let settled=false;const done=()=>{if(!settled){settled=true;resolve();}};const sent=safeSendMessage({type:"muse-tools-usage-report",usage:Number(value),readAt:new Date().toISOString(),roomId,resetsAt},done);if(sent&&typeof sent.then==="function")sent.then(done,done);setTimeout(done,6000);});}}catch{}}
+      if(value!==null){const roomId=(location.pathname.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)||[""])[0];if(!roomId)return value;try{const cfg=await safeStorageGet({museToolsUsagePinnedRoomId:""});const pinnedRoomId=cfg?.museToolsUsagePinnedRoomId||"";if(!pinnedRoomId||pinnedRoomId===roomId){await new Promise((resolve)=>{let settled=false;const done=()=>{if(!settled){settled=true;resolve();}};const sent=safeSendMessage({type:"muse-tools-usage-report",usage:Number(value),readAt:new Date().toISOString(),roomId,resetsAt},done);if(sent&&typeof sent.then==="function")sent.then(done,done);setTimeout(done,6000);});}}catch{}}
       return value;
     }catch(e){window.__museToolsUsageError=(e?.name||"Error")+": "+(e?.message||e);try{safeStorageGet({museToolsApprovalHistory:[]},(c)=>safeStorageSet({museToolsApprovalHistory:[...(c.museToolsApprovalHistory||[]),{at:Date.now(),text:"사용량 불러오기 실패: "+window.__museToolsUsageError}].slice(-50)}));}catch{} return null;
     }finally{reading=false;window.__museToolsUsageReading=false;window.dispatchEvent(new CustomEvent("muse-tools-usage-done"));if(queued){queued=false;setTimeout(()=>readUsage(),500);}}

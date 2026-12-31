@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.92
+// @version      1.130.93
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -1685,8 +1685,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (selfRow0 && registeredDirectory.filter((row) => String(row.id) !== String(selfId0))
       .every((row) => (selfRow0.connections || []).map(String).includes(String(row.id))
         || (row.connections || []).map(String).includes(String(selfId0)))) return false;
-    // 만료·이미 사용된 초대는 다시 누르지 않는다.
-    if (/초대.*(만료|이미 사용|사용됨)|만료된 초대|유효하지 않은 초대/.test(clean(document.body?.innerText || ""))) return false;
+    // 만료·이미 사용된 초대는 다시 누르지 않는다. 화면 문구가
+    // "링크가 만료되었습니다", "이미 사용된 링크입니다"처럼 초대라는
+    // 말 없이 나와도 잡히게, 초대·링크와 만료·사용됨이 가까이 있는
+    // 경우를 모두 본다.
+    if (/(초대|링크|연결 요청)[^]{0,60}(만료|이미 사용|사용됨|유효하지 않)|(만료된|이미 사용된|유효하지 않은)\s*(초대|링크)/.test(clean(document.body?.innerText || ""))) return false;
     // 초대 설정·연결 요청 검토 버튼(분석된 표시)을 먼저 눌러 검토 화면을 연다.
     // 같은 이름 버튼은 60초에 한 번만 눌러 화면이 반복해서 열리지 않게 한다.
     for (const button of findButtons(CLICKABLE)) {
@@ -2361,21 +2364,17 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       const connectCmd = content.match(/^\[연결 지시\]\s*(\S+):\s*(\S+)\s*초대 링크 열기/);
       if (connectCmd) {
         await safeStorageSet({ museToolsBroadcastLastId: broadcastId });
-        directoryFetchedAt = 0;
-        refreshRegisteredDirectory();
-        await new Promise((resolve) => setTimeout(resolve, 3000));
+        // 사원 목록은 다른 블록 안 변수라 여기서 못 쓴다. 서버에서
+        // 직접 받아 아바타 이름으로 내가 대상인지 확인한다.
         const avatarName = clean(document.querySelector("[data-hatch-avatar-interaction][aria-label]")?.getAttribute("aria-label") || "");
-        const selfRow = registeredDirectory.find((row) => String(row.id) === String(selfIdForInvite))
-          || registeredDirectory.find((row) => row.name === avatarName);
-        record(`연결 지시 받음: 대상 ${connectCmd[1]}, 나 ${selfRow?.name || avatarName || "모름"}, 목록 ${registeredDirectory.length}명`);
-        if (selfRow && selfRow.name === connectCmd[1]) {
-          const counterpart = registeredDirectory.find((row) => row.name === connectCmd[2]);
-          if (counterpart?.inviteLink) {
-            record(`연결 지시: ${counterpart.name} 초대 링크 열기`);
-            location.href = counterpart.inviteLink;
-          } else {
-            record(`연결 지시 실패: ${connectCmd[2]} 초대 링크 없음`);
-          }
+        const dirRes = await safeSendMessage({ type: "muse-tools-usage-names-get", bases: ["https://center.tailf3bf7b.ts.net"] });
+        const rows = Array.isArray(dirRes?.data?.usage) ? dirRes.data.usage : [];
+        const selfRow = rows.find((row) => String(row.name || "") === avatarName
+          || String(row.name || "").replace(/사원$/, "") === avatarName.replace(/사원$/, ""));
+        if (selfRow && String(selfRow.name || "") === connectCmd[1]) {
+          const counterpart = rows.find((row) => String(row.name || "") === connectCmd[2]);
+          const link = String(counterpart?.inviteLink || counterpart?.invite_link || "").trim();
+          if (/^https?:\/\//i.test(link)) location.href = link;
         }
         return;
       }
@@ -2414,7 +2413,9 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
   }
   async function pollDirect() {
     const cfg = await safeStorageGet({ museToolsSelfId: "", museToolsDirectLastId: 0 });
-    const selfId = cfg?.museToolsSelfId || selfIdForInvite;
+    // selfIdForInvite는 다른 블록 안 변수라 여기서 쓰면 자기 ID가
+    // 저장 안 된 창에서 오류가 나 개인 메시지를 못 받는다.
+    const selfId = cfg?.museToolsSelfId || "";
     if (!selfId) return;
     const res = await safeSendMessage({ type: "muse-tools-direct-get", id: selfId });
     const direct = res?.direct;
@@ -2429,9 +2430,27 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
   }
   async function reportVersion() {
     const cfg = await safeStorageGet({ museToolsSelfId: "" });
-    const selfId = cfg?.museToolsSelfId || selfIdForInvite;
+    let selfId = cfg?.museToolsSelfId || "";
+    if (!selfId) {
+      // 자기 ID가 저장 안 된 창은 아바타 이름을 서버 사원 표와 맞춰
+      // 자기 ID를 정하고 저장한 뒤 보고한다. 안 그러면 그 창 버전이
+      // 사원 현황에 영원히 안 뜬다.
+      try {
+        const avatarName = String(document.querySelector("[data-hatch-avatar-interaction][aria-label]")?.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+        const res = await safeSendMessage({ type: "muse-tools-usage-names-get", bases: ["https://center.tailf3bf7b.ts.net"] });
+        const rows = res?.data?.usage;
+        if (avatarName && res?.ok && Array.isArray(rows)) {
+          const mine = rows.find((row) => String(row.name || "") === avatarName
+            || String(row.name || "").replace(/사원$/, "") === avatarName.replace(/사원$/, ""));
+          if (mine?.id) {
+            selfId = String(mine.id);
+            await safeStorageSet({ museToolsSelfId: selfId, museToolsSelfName: avatarName });
+          }
+        }
+      } catch {}
+    }
     if (!selfId) return;
-    safeSendMessage({ type: "muse-tools-version-post", bases: ["https://center.tailf3bf7b.ts.net"], id: selfId, version: SCRIPT_VERSION });
+    safeSendMessage({ type: "muse-tools-version-post", bases: ["https://center.tailf3bf7b.ts.net"], id: selfId, version: window.__museToolsTampermonkey?.version || "" });
   }
   reportVersion();
   setInterval(reportVersion, 30000);

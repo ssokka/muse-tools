@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.86
+// @version      1.130.87
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -4523,9 +4523,9 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         const before = btn.textContent;
         try {
           const data = api.collect();
-          const r = await api.copy();
-          btn.textContent = r.ok ? "복사됨 " + data.counts.collected + "개" : "복사 실패";
-          if (!r.ok) api.download();
+          const r = await api.post("https://center.tailf3bf7b.ts.net").catch(() => ({ ok: false }));
+          btn.textContent = r.ok ? "서버 전송됨 " + data.counts.collected + "개" : "전송 실패";
+          if (!r.ok) { const c = await api.copy(); if (!c.ok) api.download(); }
         } catch {
           btn.textContent = "수집 실패";
         }

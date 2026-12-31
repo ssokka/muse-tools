@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.84
+// @version      1.130.85
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -2730,36 +2730,6 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     noticeRow.append(noticeInput, noticeButtonRow);
     noticeBox.append(noticeRow, noticeStatus);
     bodyBox.appendChild(noticeBox);
-    // 개인 메시지: 전체 발송 밑에 각자한테 보내는 상자. 고른 한 사람 창에만 들어간다.
-    const directBox = el("div", "margin:10px 0 0;display:flex;flex-direction:column;gap:6px");
-    const directStatus = el("p", "display:none;margin:0;color:#cdbfe0;font-size:12px");
-    const setDirectStatus = (text) => { directStatus.textContent = text; directStatus.style.display = text ? "" : "none"; };
-    (async () => {
-      const res = await safeSendMessage({ type: "muse-tools-usage-names-get", bases: ["https://center.tailf3bf7b.ts.net"] });
-      const rows = res?.data?.usage || registeredDirectory;
-      for (const row of rows) {
-        if (!row?.id || !row?.name) continue;
-        const line = el("div", "display:flex;gap:6px;align-items:center");
-        const label = el("span", "flex:none;width:76px;font-size:12px;color:#ddd", String(row.name));
-        const input = document.createElement("textarea");
-        input.rows = 2;
-        input.placeholder = String(row.name) + "에게만 보냅니다.";
-        input.style.cssText = "flex:1;box-sizing:border-box;padding:6px;border:1px solid #555;border-radius:6px;background:#222;color:#eee;resize:vertical";
-        const button = el("button", "flex:none;margin:0;padding:5px 12px;border:1px solid #89749b;border-radius:6px;background:#4b3a58;color:#fff;cursor:pointer", "보내기");
-        button.type = "button";
-        button.addEventListener("click", async () => {
-          const content = input.value.trim();
-          if (!content) { setDirectStatus("메시지를 입력해 주세요."); return; }
-          const sent = await safeSendMessage({ type: "muse-tools-direct-post", id: String(row.id), content });
-          setDirectStatus(sent?.ok ? String(row.name) + "에게 보냈습니다." : "보내지 못했습니다.");
-          if (sent?.ok) input.value = "";
-        });
-        line.append(label, input, button);
-        directBox.appendChild(line);
-      }
-      directBox.appendChild(directStatus);
-    })();
-    bodyBox.appendChild(directBox);
 
     // 사용량 전송 + 사원 현황 표
     const usageBox = section("사원 현황");

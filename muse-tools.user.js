@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.66
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.66 확장 프로그램 Tampermonkey판)
+// @version      1.130.67
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.67 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -29,7 +29,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.66 Tampermonkey판
+ * muse-tools 1.130.67 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -64,7 +64,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.66";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.67";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1535,16 +1535,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   function scanInvites() {
     if (!inviteAutoAccept || globalPaused) return false;
     refreshRegisteredDirectory();
-    if (!registeredDirectory.length) {
-      registeredDirectory = [["1","팀장"],["2","와이프사원"],["3","딸내미사원"],["4","동생사원"],["5","막내사원"],["6","아버지사원"],["7","어머니사원"],["8","예비사원"]]
-        .map(([id, name]) => ({ id, name, hasInviteLink: true, connections: [], invites: [] }));
-    }
-    if (!selfIdForInvite) {
-      // 설정을 열지 않은 창에서도 아바타 이름으로 자기 ID를 정한다.
+    if (!selfIdForInvite && registeredDirectory.length) {
+      // 설정을 열지 않은 창에서도 아바타 이름을 서버 등록 목록과 맞춰 자기 ID를 정한다.
       const avatarName = clean(document.querySelector("[data-hatch-avatar-interaction][aria-label]")?.getAttribute("aria-label") || "");
-      const names = { "팀장": "1", "와이프": "2", "와이프사원": "2", "딸내미": "3", "딸내미사원": "3", "딸래미": "3", "딸래미사원": "3", "동생": "4", "동생사원": "4", "막내": "5", "막내사원": "5", "아버지": "6", "아버지사원": "6", "어머니": "7", "어머니사원": "7", "예비": "8", "예비사원": "8" };
-      if (names[avatarName]) {
-        selfIdForInvite = names[avatarName];
+      const mine = registeredDirectory.find((row) => row.name === avatarName
+        || String(row.name).replace(/사원$/, "") === avatarName.replace(/사원$/, ""));
+      if (mine) {
+        selfIdForInvite = String(mine.id);
         safeStorageSet({ museToolsSelfId: selfIdForInvite, museToolsSelfName: avatarName });
       }
     }
@@ -1819,7 +1816,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.66",
+    version: "1.130.67",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {

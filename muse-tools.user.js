@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.36
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.36 확장 프로그램 Tampermonkey판)
+// @version      1.130.37
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.37 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.36 Tampermonkey판
+ * muse-tools 1.130.37 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -63,7 +63,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.36";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.37";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1116,6 +1116,37 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
       }
     }
+    // 이름 없는 중복 행(경로가 어긋난 동안 저장된 사용량 행 등)과 자리표시 중복은
+    // ID가 같거나 앞부분이 같은 실제 이름 행에 합쳐 여덟 행으로 복구한다.
+    for (const row of [...byId.values()]) {
+      const rid = String(row.id);
+      const name = String(row.name || "").trim();
+      let target = null;
+      if (rid.startsWith("__missing__:")) {
+        target = [...byId.values()].find((r) => r !== row && !String(r.id).startsWith("__missing__:") && String(r.name || "").trim() === name && name) || null;
+      } else if (!name) {
+        const cands = [...byId.values()].filter((r) => {
+          if (r === row || !String(r.name || "").trim() || String(r.id).startsWith("__missing__:")) return false;
+          const a = rid.split("#")[0];
+          const b = String(r.id).split("#")[0];
+          return a === b || (Math.min(a.length, b.length) >= 8 && (a.startsWith(b) || b.startsWith(a)));
+        });
+        if (cands.length === 1) target = cands[0];
+      }
+      if (!target) continue;
+      for (const [k, v] of Object.entries(row)) {
+        if (k === "id" || v === "" || v === null || v === undefined || (Array.isArray(v) && !v.length)) continue;
+        if ((k === "connections" || k === "invites") && Array.isArray(v)) {
+          target[k] = [...new Set([...(Array.isArray(target[k]) ? target[k] : []), ...v].map(String))];
+        } else if (target[k] === "" || target[k] === null || target[k] === undefined) target[k] = v;
+      }
+      byId.delete(rid);
+      for (const r of byId.values()) {
+        for (const field of ["connections", "invites"]) {
+          if (Array.isArray(r[field])) r[field] = [...new Set(r[field].map((x) => (String(x) === rid ? String(target.id) : String(x))))].filter((x) => x !== String(r.id));
+        }
+      }
+    }
     // 실제 자료에 아직 보고가 없는 사원이 빠져 6행만 보이는 경우에도 여덟 행을 유지한다.
     // 자리표시 행은 실제 ID 행이 같은 이름으로 오면 위 put에서 그 행으로 합쳐진다.
     ["팀장", "와이프", "딸내미", "동생", "막내", "아버지", "어머니", "예비"].forEach((name, i) => {
@@ -1702,7 +1733,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.36",
+    version: "1.130.37",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {

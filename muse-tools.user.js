@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.82
+// @version      1.130.83
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -2356,8 +2356,11 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         await safeStorageSet({ museToolsBroadcastLastId: broadcastId });
         directoryFetchedAt = 0;
         refreshRegisteredDirectory();
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        const selfRow = registeredDirectory.find((row) => String(row.id) === String(selfIdForInvite));
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        const avatarName = clean(document.querySelector("[data-hatch-avatar-interaction][aria-label]")?.getAttribute("aria-label") || "");
+        const selfRow = registeredDirectory.find((row) => String(row.id) === String(selfIdForInvite))
+          || registeredDirectory.find((row) => row.name === avatarName);
+        record(`연결 지시 받음: 대상 ${connectCmd[1]}, 나 ${selfRow?.name || avatarName || "모름"}, 목록 ${registeredDirectory.length}명`);
         if (selfRow && selfRow.name === connectCmd[1]) {
           const counterpart = registeredDirectory.find((row) => row.name === connectCmd[2]);
           if (counterpart?.inviteLink) {

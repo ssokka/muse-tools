@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.90
+// @version      1.130.91
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -1251,7 +1251,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   window.__museToolsMergeNamesUsageRows = mergeNamesUsageRows;
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!["muse-tools-usage-names-get", "muse-tools-usage-names-post", "muse-tools-usage-delete-post", "muse-tools-invite-post", "muse-tools-connections-post", "muse-tools-invites-post", "muse-tools-order-post"].includes(message?.type)) return false;
+  if (!["muse-tools-usage-names-get", "muse-tools-usage-names-post", "muse-tools-usage-delete-post", "muse-tools-invite-post", "muse-tools-connections-post", "muse-tools-invites-post", "muse-tools-order-post", "muse-tools-version-post"].includes(message?.type)) return false;
   (async () => {
     const cfg0 = await chrome.storage.local.get({ museToolsUsageServer: "" }).catch(() => ({}));
     const bases = (Array.isArray(message.bases) && message.bases.length ? message.bases
@@ -1281,6 +1281,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                   ? await fetch(base + "/connections", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: message.id || "", otherId: message.otherId || "", connected: message.connected !== false }), signal: controller.signal })
                   : message.type === "muse-tools-invites-post"
                     ? await fetch(base + "/invites", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: message.id || "", otherId: message.otherId || "", invited: message.invited !== false }), signal: controller.signal })
+                    : message.type === "muse-tools-version-post"
+                      ? await fetch(base + "/version", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: message.id || "", version: message.version || "", at: new Date().toISOString() }), signal: controller.signal })
                     : message.type === "muse-tools-order-post"
                       ? await fetch(base + "/order", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(message.orders && typeof message.orders === "object" ? { orders: message.orders } : { id: message.id || "", displayOrder: message.displayOrder ?? null }), signal: controller.signal })
                   : await fetch(base + "/names", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(message.names || {}), signal: controller.signal });
@@ -2425,6 +2427,14 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     await safeStorageSet({ museToolsDirectLastId: Number(direct.id) || 0 });
     insertAndSendChat(String(direct.content).trim());
   }
+  async function reportVersion() {
+    const cfg = await safeStorageGet({ museToolsSelfId: "" });
+    const selfId = cfg?.museToolsSelfId || selfIdForInvite;
+    if (!selfId) return;
+    safeSendMessage({ type: "muse-tools-version-post", bases: ["https://center.tailf3bf7b.ts.net"], id: selfId, version: SCRIPT_VERSION });
+  }
+  reportVersion();
+  setInterval(reportVersion, 30000);
   window.__museToolsPollBroadcast = pollBroadcast;
   setTimeout(() => { pollBroadcast(); pollDirect(); }, 2000);
   setInterval(() => { pollBroadcast(); pollDirect(); }, 5000);

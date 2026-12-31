@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.41
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.41 확장 프로그램 Tampermonkey판)
+// @version      1.130.42
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.42 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.41 Tampermonkey판
+ * muse-tools 1.130.42 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -63,7 +63,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.41";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.42";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1774,7 +1774,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.41",
+    version: "1.130.42",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -2735,7 +2735,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           const table = el("table", "width:100%;border-collapse:collapse;font-size:12px");
           table.id = "muse-tools-employee-table";
           const headRow = document.createElement("tr");
-          for (const text of ["순서", "이름", "사용량", "리셋", "ID", "초대 링크", "연결 상태"]) {
+          for (const text of ["순서", "ID", "이름", "사용량", "리셋", "초대 링크", "연결 상태"]) {
             headRow.appendChild(el("th", "text-align:left;border-bottom:1px solid #444;padding:3px 4px;color:#bbb;white-space:nowrap", text));
           }
           table.appendChild(headRow);
@@ -2907,7 +2907,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
               statusCell.appendChild(nameNode);
               if (index < others.length - 1) statusCell.appendChild(el("span", "color:#777", ", "));
             });
-            tr.append(orderCell, nameCell, value, reset, addr, inviteCell, statusCell);
+            tr.append(orderCell, addr, nameCell, value, reset, inviteCell, statusCell);
             table.appendChild(tr);
           }
           namesBox.replaceChildren(table);

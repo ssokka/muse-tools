@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.63
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.63 확장 프로그램 Tampermonkey판)
+// @version      1.130.64
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.64 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -29,7 +29,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.63 Tampermonkey판
+ * muse-tools 1.130.64 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -64,7 +64,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.63";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.64";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1519,7 +1519,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     directoryFetchedAt = Date.now();
     (async () => {
       try {
-        const res = await safeSendMessage({ type: "muse-tools-usage-names-get", bases: usageBases() });
+        const res = await chrome.runtime.sendMessage({ type: "muse-tools-usage-names-get", bases: ["https://center.tailf3bf7b.ts.net"] });
         const rows = res?.data?.usage;
         if (!res?.ok || !Array.isArray(rows)) return;
         registeredDirectory = rows.map((row) => ({
@@ -1623,9 +1623,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       // 연결 쌍을 서버에 남긴다. 링크는 보내지 않는다.
       try {
-        const sent = safeSendMessage({
+        const sent = chrome.runtime.sendMessage({
           type: "muse-tools-connections-post",
-          bases: undefined,
+          bases: ["https://center.tailf3bf7b.ts.net"],
           id: selfId,
           otherId: String(counterpart.id),
           connected: true
@@ -1818,7 +1818,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.63",
+    version: "1.130.64",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {

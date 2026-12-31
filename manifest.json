@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "뮤즈 작업 도우미",
-  "version": "1.130.7",
+  "version": "1.130.86",
   "description": "메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다.",
   "permissions": [
     "storage",
@@ -32,7 +32,8 @@
         "muse-files.js",
         "muse-usage.js",
         "muse-settings.js",
-        "content.js"
+        "content.js",
+        "muse-screen-dump.js"
       ],
       "run_at": "document_idle"
     }

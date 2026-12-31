@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.39
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.39 확장 프로그램 Tampermonkey판)
+// @version      1.130.40
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.40 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.39 Tampermonkey판
+ * muse-tools 1.130.40 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -63,7 +63,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.39";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.40";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -315,7 +315,15 @@
     });
     const attempt = (index) => {
       if (index >= gmCandidates.length) {
-        done(reject, new Error("GM.xmlHttpRequest/GM_xmlhttpRequest 없음"));
+        // GM 요청을 못 쓰는 창에서는 일반 fetch로 한 번 시도한다.
+        // 그래도 안 되면 어떤 GM 기능이 없는지 이유에 남긴다.
+        nativeFetch(url, init).then(
+          (res) => done(resolve, res),
+          (e) => done(reject, new Error(
+            "GM.xmlHttpRequest/GM_xmlhttpRequest 없음 (GM=" + typeof GM
+            + ", GM.xmlHttpRequest=" + (typeof GM !== "undefined" ? typeof GM?.xmlHttpRequest : "없음")
+            + ", GM_xmlhttpRequest=" + typeof GM_xmlhttpRequest
+            + ", 일반 fetch도 실패: " + (e?.message || e) + ")")));
         return;
       }
       try {
@@ -399,7 +407,7 @@
     GM_listValues: typeof GM_listValues === "function" ? GM_listValues : undefined,
     GM_addValueChangeListener: typeof GM_addValueChangeListener === "function" ? GM_addValueChangeListener : undefined,
     GM_removeValueChangeListener: typeof GM_removeValueChangeListener === "function" ? GM_removeValueChangeListener : undefined,
-    GM_xmlhttpRequest: gmRequest || undefined,
+    GM_xmlhttpRequest: typeof GM_xmlhttpRequest === "function" ? GM_xmlhttpRequest : (gmRequest || undefined),
     GM: typeof GM !== "undefined" ? GM : undefined,
     GM_registerMenuCommand: typeof GM_registerMenuCommand === "function" ? GM_registerMenuCommand : undefined,
     GM_unregisterMenuCommand: typeof GM_unregisterMenuCommand === "function" ? GM_unregisterMenuCommand : undefined,
@@ -1766,7 +1774,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.39",
+    version: "1.130.40",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -2100,6 +2108,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     museToolsUsageServer: "",
     museToolsSelfId: "",
     museToolsSelfName: "",
+    museToolsRegisteredDirectory: [],
     mainMuseNudgeEnabled: false,
     mainMuseIdleMinutes: 10,
     mainMuseNudgeMessage: "",
@@ -2531,7 +2540,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       selfSelect.value = selfId;
       selfHint.textContent = selfId ? "" : "선택 전에는 사용량을 보내지 않습니다";
     };
-    refreshSelfSelect([]);
+    refreshSelfSelect((cfg.museToolsRegisteredDirectory || []).map((row) => [row.id, row]));
     selfSelect.addEventListener("change", async () => {
       selfId = selfSelect.value;
       selfName = selfId ? (selfSelect.selectedOptions[0]?.textContent || "") : "";

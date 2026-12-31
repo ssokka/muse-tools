@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.60
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.60 확장 프로그램 Tampermonkey판)
+// @version      1.130.61
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.61 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -29,7 +29,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.60 Tampermonkey판
+ * muse-tools 1.130.61 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -64,7 +64,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.60";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.61";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1576,6 +1576,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (counterpart0 && /기다리는 중|연결/.test(pageText)
         && clickOnce(safetyDone, `초대 완료 자동 클릭: ${counterpart0.name}`)) return true;
     }
+    // 네트워크 활동의 검토 버튼을 눌러 수락 화면을 연다.
+    for (const button of findButtons(CLICKABLE)) {
+      if (labelOf(button) !== "검토") continue;
+      let node = button.parentElement, cardText = "";
+      for (let depth = 0; node && depth < 6; depth += 1, node = node.parentElement) {
+        const text = clean(node.innerText || node.textContent || "");
+        if (text.length > 500) continue;
+        if (/연결하고 싶어/.test(text)) { cardText = text; break; }
+      }
+      if (!cardText) continue;
+      const counterpart1 = registeredDirectory.find((row) => String(row.id) !== String(selfId0)
+        && row.hasInviteLink && row.name && cardText.includes(String(row.name)));
+      if (!counterpart1) continue;
+      const key = `검토:${counterpart1.id}`;
+      if (Date.now() - (inviteLauncherClickedAt[key] || 0) < 60000) continue;
+      inviteLauncherClickedAt[key] = Date.now();
+      if (clickOnce(button, `초대 검토 자동 클릭: ${counterpart1.name}`)) return true;
+    }
     const selfId = selfIdForInvite;
     const selfRow = registeredDirectory.find((row) => String(row.id) === String(selfId));
     const connectedIds = new Set((selfRow?.connections || []).map(String));
@@ -1800,7 +1818,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.60",
+    version: "1.130.61",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {

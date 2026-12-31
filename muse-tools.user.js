@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.99
+// @version      1.130.100
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -1743,8 +1743,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             at: new Date().toISOString() });
         } catch {}
       }
-      if (!/^연결 요청 검토$/.test(title)) continue; // 초대 설정은 링크 공유라 누르지 않는다
+      // 연결 요청 검토와 Set up invitation 카드 버튼을 누른다.
+      if (!/^(연결 요청 검토|Set up invitation|초대 설정)$/.test(title)) continue;
       if (button.dataset?.pelClick !== "chat_pairing_launcher_click") continue; // HTML 표시 형식만
+      if (/^(Set up invitation|초대 설정)$/.test(title)
+        && !button.closest('[data-testid="hatch-pairing-launcher-card"]')) continue;
       if (Date.now() - (inviteLauncherClickedAt[title] || 0) < 60000) continue;
       inviteLauncherClickedAt[title] = Date.now();
       if (clickOnce(button, `초대장 승인 자동 허용: ${title}`)) return true;

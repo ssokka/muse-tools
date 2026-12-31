@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.93
+// @version      1.130.94
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -989,6 +989,36 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ ok: res.ok && data?.ok !== false, status: res.status, broadcast: data?.broadcast || null, direct: data?.direct || null });
     } catch (e) {
       sendResponse({ ok: false, reason: e?.name === "AbortError" ? "timeout" : "connection", detail: e?.message || String(e) });
+    } finally { clearTimeout(timer); }
+  })();
+  return true;
+});
+
+
+// center muse 폴더 메시지: 자기 멘션만 읽어 채팅에 넣는다.
+// 창 토큰은 이 프로필에만 저장하고 서버에는 해시만 등록한다.
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!["muse-tools-msg-inbox", "muse-tools-msg-register", "muse-tools-msg-seen"].includes(message?.type)) return false;
+  (async () => {
+    const base = "https://center.tailf3bf7b.ts.net";
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const headers = { "Content-Type": "application/json", "X-Muse-Token": String(message.token || "") };
+      const res = message.type === "muse-tools-msg-inbox"
+        ? await fetch(base + "/msg/inbox?id=" + encodeURIComponent(String(message.id || "")),
+            { method: "GET", cache: "no-store", headers, signal: controller.signal })
+        : await fetch(base + (message.type === "muse-tools-msg-register" ? "/msg/register-window" : "/msg/seen"),
+            { method: "POST", headers, signal: controller.signal,
+              body: JSON.stringify(message.type === "muse-tools-msg-register"
+                ? { id: String(message.id || ""), tokenHash: String(message.tokenHash || "") }
+                : { id: String(message.id || ""), last: Number(message.last) || 0 }) });
+      let data = null;
+      try { data = await res.json(); } catch {}
+      sendResponse({ ok: res.ok && data?.ok !== false, status: res.status,
+                     messages: data?.messages || null, last: data?.last ?? null });
+    } catch (e) {
+      sendResponse({ ok: false, reason: e?.name === "AbortError" ? "timeout" : "connection" });
     } finally { clearTimeout(timer); }
   })();
   return true;
@@ -2428,6 +2458,44 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     await safeStorageSet({ museToolsDirectLastId: Number(direct.id) || 0 });
     insertAndSendChat(String(direct.content).trim());
   }
+
+  let msgBusy = false;
+  async function pollMsg() {
+    if (msgBusy) return;
+    msgBusy = true;
+    try {
+      const cfg = await safeStorageGet({ museToolsSelfId: "", museToolsMsgWindowToken: "", museToolsMsgRegistered: false });
+      const selfId = cfg?.museToolsSelfId || "";
+      if (!selfId) return;
+      let token = cfg?.museToolsMsgWindowToken || "";
+      if (!token) {
+        const bytes = new Uint8Array(32);
+        crypto.getRandomValues(bytes);
+        token = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+        await safeStorageSet({ museToolsMsgWindowToken: token, museToolsMsgRegistered: false });
+      }
+      if (!cfg?.museToolsMsgRegistered) {
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+        const tokenHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+        const reg = await safeSendMessage({ type: "muse-tools-msg-register", id: selfId, tokenHash });
+        if (!reg?.ok) return;
+        await safeStorageSet({ museToolsMsgRegistered: true });
+      }
+      const res = await safeSendMessage({ type: "muse-tools-msg-inbox", id: selfId, token });
+      const msg = res?.ok && Array.isArray(res.messages) ? res.messages[0] : null;
+      if (!msg) return;
+      const input = findChatInput();
+      if (!input) return;
+      const current = "value" in input ? input.value : input.innerText;
+      if (current.trim()) return;
+      let text = String(msg.content || "").trim();
+      for (const file of (msg.files || [])) {
+        text += "\n파일: " + String(file.path || "") + " (center muse 폴더)";
+      }
+      insertAndSendChat(text);
+      await safeSendMessage({ type: "muse-tools-msg-seen", id: selfId, token, last: Number(msg.no) || 0 });
+    } catch {} finally { msgBusy = false; }
+  }
   async function reportVersion() {
     const cfg = await safeStorageGet({ museToolsSelfId: "" });
     let selfId = cfg?.museToolsSelfId || "";
@@ -2455,8 +2523,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
   reportVersion();
   setInterval(reportVersion, 30000);
   window.__museToolsPollBroadcast = pollBroadcast;
-  setTimeout(() => { pollBroadcast(); pollDirect(); }, 2000);
-  setInterval(() => { pollBroadcast(); pollDirect(); }, 5000);
+  setTimeout(() => { pollBroadcast(); pollDirect(); pollMsg(); }, 2000);
+  setInterval(() => { pollBroadcast(); pollDirect(); pollMsg(); }, 5000);
 
   const gear = document.createElement("button");
   gear.type = "button";

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.33
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.33 확장 프로그램 Tampermonkey판)
+// @version      1.130.35
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.35 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.33 Tampermonkey판
+ * muse-tools 1.130.35 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -63,7 +63,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.33";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.35";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -930,39 +930,211 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // 이름만 있고 사용량이 없는 행도 표·연결 상태·남은 쌍에 남아야 하므로
   // usage만 골라 쓰지 않는다. 이름·역할 목록은 코드에 박지 않고 응답 순서 그대로 쓴다.
   function mergeNamesUsageRows(data) {
+    // 실제 center 자료 형식이 확정되지 않아 추정 가능한 변형을 모두 같은 행으로 정규화한다.
+    // names: {id:이름}·{id:{label}}·[{id,name}]·[{chatId,displayName}]·["이름",...]
+    // usage: {id:{value}}·{이름:{usage}}·[{roomId,percent}]·숫자/문자열 값
+    // 연결: connections/invites가 배열·객체·쉼표 문자열·[{id,state}]이거나
+    //       최상위 pairs/connections 목록([a,b]·{a,b,state}·{id:[상대]})으로 와도 색이 유지된다.
+    const ID_KEYS = ["id", "chatId", "chat_id", "sideChatId", "side_chat_id", "roomId", "room_id",
+      "museId", "muse_id", "memberId", "member_id", "userId", "user_id", "uuid", "key", "address", "url"];
+    const NAME_KEYS = ["name", "label", "displayName", "display_name", "title", "nickname", "nick",
+      "employeeName", "memberName", "이름"];
+    const pick = (src, keys) => {
+      for (const k of keys) {
+        const v = src?.[k];
+        if (v !== undefined && v !== null && String(v).trim() !== "") return v;
+      }
+      return undefined;
+    };
+    const stateOf = (v) => {
+      const s = String(v ?? "").toLowerCase();
+      if (["connected", "connect", "done", "complete", "completed", "연결", "연결됨", "완료", "true", "1"].includes(s)) return "connected";
+      if (["invited", "invite", "pending", "inviting", "초대", "초대중", "초대 중", "대기"].includes(s)) return "invited";
+      return "";
+    };
+    // 관계 값 하나를 [상대키, 상태] 목록으로 편다. 상태가 없으면 기본 상태를 쓴다.
+    const relationEntries = (value, fallback) => {
+      const out = [];
+      const push = (key, state) => {
+        const k = String(key ?? "").trim();
+        if (k) out.push([k, stateOf(state) || fallback]);
+      };
+      if (value === undefined || value === null || value === "" || value === false) return out;
+      if (typeof value === "string" || typeof value === "number") {
+        String(value).split(/[,\s]+/).forEach((k) => push(k, fallback));
+      } else if (Array.isArray(value)) {
+        for (const item of value) {
+          if (item && typeof item === "object") {
+            push(pick(item, [...ID_KEYS, ...NAME_KEYS, "otherId", "other_id", "peerId", "targetId"]),
+              item.state ?? item.status ?? item.connected ?? item.invited);
+          } else push(item, fallback);
+        }
+      } else if (typeof value === "object") {
+        for (const [k, v] of Object.entries(value)) {
+          if (v === false || v === null || v === undefined) continue;
+          push(k, v === true ? fallback : (typeof v === "object" ? (v.state ?? v.status) : v));
+        }
+      }
+      return out;
+    };
     const byId = new Map();
-    const put = (id, row) => {
-      const key = String(id || row?.id || "");
-      if (!key) return;
-      const base = byId.get(key) || { id: key };
-      const src = row && typeof row === "object" ? row : { value: row };
+    const findByName = (name) => {
+      const n = String(name || "").trim();
+      if (!n) return null;
+      for (const row of byId.values()) if (String(row.name || "").trim() === n) return row;
+      return null;
+    };
+    const put = (id, row, isNames) => {
+      let src = row;
+      if (typeof src === "string") src = isNames || !/^[\d.]+%?$/.test(src.trim()) ? { name: src } : { value: src };
+      else if (typeof src === "number") src = { value: src };
+      else if (!src || typeof src !== "object") src = {};
+      const rawName = String(pick(src, NAME_KEYS) ?? "").trim();
+      const name = rawName === "딸래미" ? "딸내미" : rawName;
+      let key = String(id ?? pick(src, ID_KEYS) ?? "").trim();
+      if (/^(?:-|unknown|null|undefined|none|미등록)$/i.test(key) || /^https?:\/\//i.test(key)) key = "";
+      const byName = findByName(name) || (!key ? null : findByName(key));
+      const placeholder = (byName && String(byName.id).startsWith("__missing__:")) || key.startsWith("__missing__:");
+      // 이름 키/ID 없음/자리표시 행만 같은 이름에 합친다. 서로 다른 실제 ID는
+      // 이름이 같아도 별도 행으로 남긴다(딸내미·아버지 등이 이름 중복으로 사라지는 것 방지).
+      if (byName && (!key || key === byName.name || key.startsWith("__missing__:"))) key = String(byName.id);
+      if (!key) key = name;
+      if (!key) return null;
+      let base = byId.get(key);
+      // 같은 ID를 공유하지만 이름이 다른 등록 행도 덮어쓰지 않고 별도 행으로 남긴다.
+      if (base && isNames && name && base.name && String(base.name).trim() !== name) {
+        let n = 2; while (byId.has(`${key}#${n}`)) n += 1; key = `${key}#${n}`; base = null;
+      }
+      if (!base && byName && (!id || placeholder || key === byName.name)) base = byName;
+      if (base && String(base.id) !== key) {
+        const rebuilt = new Map();
+        for (const [k, v] of byId) rebuilt.set(k === String(base.id) ? key : k, v);
+        byId.clear();
+        for (const [k, v] of rebuilt) byId.set(k, v);
+        base.id = key;
+      }
+      if (!base) { base = { id: key }; byId.set(key, base); }
       for (const [k, v] of Object.entries(src)) {
         if (v === "" || v === null || v === undefined) continue;
+        if (Array.isArray(v) && !v.length) continue; // 빈 연결 목록이 기존 기록을 지우지 않게
         base[k] = v;
       }
       base.id = key;
-      if (!base.name && (src.label || src.displayName)) base.name = src.label || src.displayName;
-      if ((base.value === undefined || base.value === "") && src.usage !== undefined) base.value = src.usage;
-      const reset = src.resetsAt ?? src.resets_at ?? src.resetAt ?? src.reset ?? src.resetDate;
-      if (reset !== undefined && reset !== null && reset !== "") base.resetsAt = reset;
-      byId.set(key, base);
+      if (name) base.name = name;
+      const value = pick(src, ["value", "usage", "percent", "percentage", "used", "usagePercent", "usage_percent", "count", "amount"]);
+      if (value !== undefined) base.value = value;
+      const reset = pick(src, ["resetsAt", "resets_at", "resetAt", "reset_at", "reset", "resetDate", "resets"]);
+      if (reset !== undefined) base.resetsAt = reset;
+      const invite = pick(src, ["inviteLink", "invite_link", "inviteUrl", "invite_url", "invitationLink", "invitation_link", "invite"]);
+      if (invite !== undefined && /^https?:\/\//i.test(String(invite).trim())) base.inviteLink = String(invite).trim();
+      const order = pick(src, ["displayOrder", "display_order", "order", "sortOrder", "sort_order", "sortIndex", "position", "seq"]);
+      if (order !== undefined && Number.isFinite(Number(order))) base.displayOrder = Number(order);
+      const rel = [
+        ...relationEntries(src.connections ?? src.connectedIds ?? src.connected_ids ?? src.connected ?? src.peers, "connected"),
+        ...relationEntries(src.invites ?? src.invitedIds ?? src.invited_ids ?? src.invited ?? src.pending ?? src.pendingIds ?? src.invitations, "invited"),
+        ...relationEntries(src.links, "connected"),
+      ];
+      if (rel.length) {
+        const conn = new Set((Array.isArray(base.connections) ? base.connections : []).map(String));
+        const inv = new Set((Array.isArray(base.invites) ? base.invites : []).map(String));
+        for (const [other, state] of rel) {
+          if (other === key) continue;
+          if (state === "connected") { conn.add(other); inv.delete(other); } else if (!conn.has(other)) inv.add(other);
+        }
+        base.connections = [...conn];
+        base.invites = [...inv];
+      }
+      return base;
     };
     const addAll = (coll, isNames) => {
       if (Array.isArray(coll)) {
-        for (const row of coll) {
-          if (row && typeof row === "object") put(row.id || row.address || row.url || row.key, row);
-        }
+        for (const row of coll) put(row && typeof row === "object" ? pick(row, ID_KEYS) : undefined, row, isNames);
       } else if (coll && typeof coll === "object") {
-        for (const [id, row] of Object.entries(coll)) {
-          put(id, isNames && typeof row === "string" ? { name: row } : row);
-        }
+        for (const [id, row] of Object.entries(coll)) put(id, row, isNames);
       }
     };
-    if (data && typeof data === "object" && !Array.isArray(data) && (data.names !== undefined || data.usage !== undefined)) {
-      addAll(data.names, true);
-      addAll(data.usage ?? data.rows ?? data.items, false);
+    const unwrap = (d) => {
+      let cur = d;
+      for (let i = 0; i < 4 && cur && typeof cur === "object" && !Array.isArray(cur); i += 1) {
+        const known = ["names", "usage", "rows", "items", "members", "employees", "directory", "people", "users", "pairs"];
+        if (known.some((k) => cur[k] !== undefined)) break;
+        const next = cur.data ?? cur.result ?? cur.payload;
+        if (!next || typeof next !== "object") break;
+        cur = next;
+      }
+      return cur;
+    };
+    const root = unwrap(data);
+    let topPairs = [];
+    if (root && typeof root === "object" && !Array.isArray(root)) {
+      const names = root.names ?? root.members ?? root.employees ?? root.directory ?? root.people;
+      const usage = root.usage ?? root.rows ?? root.items ?? root.users;
+      if (names !== undefined || usage !== undefined) {
+        addAll(names, true);
+        addAll(usage, false);
+      } else {
+        addAll(root, false);
+      }
+      topPairs = [root.pairs, root.connections, root.links, root.invites].filter((v) => v !== undefined);
     } else {
-      addAll(data, false);
+      addAll(root, false);
+    }
+    // 최상위 쌍 목록: 상대가 이름으로 와도 이름 행으로 resolve해 양쪽에 기록한다.
+    const resolve = (endpoint) => {
+      const k = String(endpoint ?? "").trim();
+      if (!k) return null;
+      return byId.get(k) || findByName(k) || put(k, /^[\w-]{8,}$/.test(k) ? {} : { name: k }, true);
+    };
+    const applyPair = (a, b, state) => {
+      const ra = resolve(a);
+      const rb = resolve(b);
+      if (!ra || !rb || ra === rb) return;
+      for (const [row, other] of [[ra, rb], [rb, ra]]) {
+        const conn = new Set((Array.isArray(row.connections) ? row.connections : []).map(String));
+        const inv = new Set((Array.isArray(row.invites) ? row.invites : []).map(String));
+        if (state === "invited" && !conn.has(String(other.id))) inv.add(String(other.id));
+        else { conn.add(String(other.id)); inv.delete(String(other.id)); }
+        row.connections = [...conn];
+        row.invites = [...inv];
+      }
+    };
+    for (const coll of topPairs) {
+      const fallback = coll === root?.invites ? "invited" : "connected";
+      if (Array.isArray(coll)) {
+        for (const item of coll) {
+          if (Array.isArray(item)) applyPair(item[0], item[1], stateOf(item[2]) || fallback);
+          else if (item && typeof item === "object") {
+            applyPair(
+              item.a ?? item.from ?? item.id ?? item.sourceId ?? item.name,
+              item.b ?? item.to ?? item.otherId ?? item.other_id ?? item.peerId ?? item.targetId ?? item.otherName,
+              stateOf(item.state ?? item.status ?? item.connected ?? item.invited) || fallback);
+          }
+        }
+      } else if (coll && typeof coll === "object") {
+        for (const [a, v] of Object.entries(coll)) {
+          for (const [b, state] of relationEntries(v, fallback)) applyPair(a, b, state);
+        }
+      }
+    }
+    // 실제 자료에 아직 보고가 없는 사원이 빠져 6행만 보이는 경우에도 여덟 행을 유지한다.
+    // 자리표시 행은 실제 ID 행이 같은 이름으로 오면 위 put에서 그 행으로 합쳐진다.
+    ["팀장", "와이프", "딸내미", "동생", "막내", "아버지", "어머니", "예비"].forEach((name, i) => {
+      const found = findByName(name);
+      if (!found) byId.set(`__missing__:${name}`, { id: `__missing__:${name}`, name, displayOrder: i + 1, connections: [], invites: [] });
+      else if (found.displayOrder === undefined || found.displayOrder === null || found.displayOrder === "") found.displayOrder = i + 1;
+    });
+    // 관계 상대가 이름으로 기록됐으면 실제 ID로 바꿔 색 판정이 어긋나지 않게 한다.
+    for (const row of byId.values()) {
+      for (const field of ["connections", "invites"]) {
+        if (!Array.isArray(row[field])) continue;
+        row[field] = [...new Set(row[field].map((other) => {
+          const hit = byId.get(String(other)) || findByName(other);
+          return hit ? String(hit.id) : String(other);
+        }).filter((other) => other !== String(row.id)))];
+      }
+      if (Array.isArray(row.connections) && Array.isArray(row.invites)) {
+        row.invites = row.invites.filter((other) => !row.connections.includes(other));
+      }
     }
     return [...byId.values()];
   }
@@ -1530,7 +1702,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.33",
+    version: "1.130.35",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -2658,7 +2830,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
             const value = el("td", "padding:3px 4px;white-space:nowrap", raw === "" ? "" : String(Number(raw)));
             const reset = el("td", "padding:3px 4px;color:#bbb;white-space:nowrap", resetDateText(row?.resetsAt));
             // 사이드 채팅 ID는 앞자리(8자)만 표시하고, 마우스를 올리면 툴팁으로 전체 ID를 보인다.
-            const addr = el("td", "padding:3px 4px;white-space:nowrap;color:" + (self ? "#fff" : "#999") + ";cursor:pointer;text-decoration:underline", String(id).slice(0, 8));
+            const addr = el("td", "padding:3px 4px;white-space:nowrap;color:" + (self ? "#fff" : "#999") + ";cursor:pointer;text-decoration:underline", (String(id).startsWith("__missing__:") ? "미등록" : String(id).slice(0, 8)));
             addr.title = String(id);
             addr.dataset.museToolsSideChatId = String(id);
             addr.setAttribute("aria-label", String(id) + " (눌러서 삭제)");

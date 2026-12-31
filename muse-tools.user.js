@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.81
+// @version      1.130.82
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -1626,10 +1626,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const copyBtn = document.querySelector('button[aria-label="링크 복사"]');
     if (copyBtn && Date.now() - (inviteLauncherClickedAt["링크 복사"] || 0) >= 60000) {
       inviteLauncherClickedAt["링크 복사"] = Date.now();
+      // 클립보드에 쓰는 값을 그 자리에서 받아 등록한다. 붙여넣기·읽기 허락이 필요 없다.
+      let captured = "";
+      const clipboard = navigator.clipboard;
+      const originalWrite = clipboard?.writeText?.bind(clipboard);
+      if (clipboard && originalWrite) {
+        try {
+          clipboard.writeText = async (value) => { captured = String(value || ""); return originalWrite(value); };
+        } catch {}
+      }
       copyBtn.click();
       setTimeout(async () => {
         try {
-          const text = String(await navigator.clipboard.readText() || "").trim();
+          if (clipboard && originalWrite) { try { clipboard.writeText = originalWrite; } catch {} }
+          const text = captured.trim()
+            || String(await navigator.clipboard.readText() || "").trim();
           if (/^https?:\/\//i.test(text)) {
             chrome.runtime.sendMessage({ type: "muse-tools-invite-post",
               bases: ["https://center.tailf3bf7b.ts.net"], id: selfId0, inviteLink: text });
@@ -2339,6 +2350,25 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       const cfg = await safeStorageGet({ museToolsBroadcastLastId: 0 });
       if (broadcastId <= (Number(cfg?.museToolsBroadcastLastId) || 0)) return;
       const content = String(broadcast.content).trim();
+      // [연결 지시] 대상: 상대 초대 링크 열기 — 채팅에 넣지 않고 대상 창만 상대 링크를 현재 창에 띄운다.
+      const connectCmd = content.match(/^\[연결 지시\]\s*(\S+):\s*(\S+)\s*초대 링크 열기/);
+      if (connectCmd) {
+        await safeStorageSet({ museToolsBroadcastLastId: broadcastId });
+        directoryFetchedAt = 0;
+        refreshRegisteredDirectory();
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const selfRow = registeredDirectory.find((row) => String(row.id) === String(selfIdForInvite));
+        if (selfRow && selfRow.name === connectCmd[1]) {
+          const counterpart = registeredDirectory.find((row) => row.name === connectCmd[2]);
+          if (counterpart?.inviteLink) {
+            record(`연결 지시: ${counterpart.name} 초대 링크 열기`);
+            location.href = counterpart.inviteLink;
+          } else {
+            record(`연결 지시 실패: ${connectCmd[2]} 초대 링크 없음`);
+          }
+        }
+        return;
+      }
       let text = content;
       if (/^https?:\/\//i.test(content)) {
         try {

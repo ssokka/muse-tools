@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.29
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.29 확장 프로그램 Tampermonkey판)
+// @version      1.130.31
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.31 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -13,6 +13,7 @@
 // @grant        GM_addValueChangeListener
 // @grant        GM_removeValueChangeListener
 // @grant        GM_xmlhttpRequest
+// @grant        GM.xmlHttpRequest
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand
 // @grant        GM_info
@@ -27,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.29 Tampermonkey판
+ * muse-tools 1.130.31 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -62,7 +63,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.29";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.31";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -282,7 +283,11 @@
   const alarms = new Map();
   const alarmListeners = new Set();
 
-  // ---- fetch: 다른 주소는 GM_xmlhttpRequest로 (혼합 콘텐츠·CORS 회피) ----
+  // ---- fetch: 다른 주소는 GM 요청으로 (혼합 콘텐츠·CORS 회피) ----
+  // 새 Tampermonkey는 GM.xmlHttpRequest(Promise), 옛 환경은 GM_xmlhttpRequest를 제공한다.
+  const gmRequest = (typeof GM !== "undefined" && typeof GM?.xmlHttpRequest === "function")
+    ? (details) => GM.xmlHttpRequest(details)
+    : (typeof GM_xmlhttpRequest === "function" ? GM_xmlhttpRequest : null);
   const gmFetch = (url, init = {}) => new Promise((resolve, reject) => {
     if (init.signal?.aborted) { reject(new DOMException("Aborted", "AbortError")); return; }
     let request;
@@ -293,7 +298,8 @@
       fn(value);
     };
     try {
-      request = GM_xmlhttpRequest({
+      if (!gmRequest) throw new Error("GM.xmlHttpRequest/GM_xmlhttpRequest 없음");
+      request = gmRequest({
         method: init.method || "GET",
         url,
         headers: init.headers || {},
@@ -367,7 +373,8 @@
     GM_listValues: typeof GM_listValues === "function" ? GM_listValues : undefined,
     GM_addValueChangeListener: typeof GM_addValueChangeListener === "function" ? GM_addValueChangeListener : undefined,
     GM_removeValueChangeListener: typeof GM_removeValueChangeListener === "function" ? GM_removeValueChangeListener : undefined,
-    GM_xmlhttpRequest: typeof GM_xmlhttpRequest === "function" ? GM_xmlhttpRequest : undefined,
+    GM_xmlhttpRequest: gmRequest || undefined,
+    GM: typeof GM !== "undefined" ? GM : undefined,
     GM_registerMenuCommand: typeof GM_registerMenuCommand === "function" ? GM_registerMenuCommand : undefined,
     GM_unregisterMenuCommand: typeof GM_unregisterMenuCommand === "function" ? GM_unregisterMenuCommand : undefined,
     GM_addElement: typeof GM_addElement === "function" ? GM_addElement : undefined,
@@ -387,6 +394,7 @@
     "const GM_addValueChangeListener = __gmBridge.GM_addValueChangeListener;",
     "const GM_removeValueChangeListener = __gmBridge.GM_removeValueChangeListener;",
     "const GM_xmlhttpRequest = __gmBridge.GM_xmlhttpRequest;",
+    "const GM = __gmBridge.GM;",
     "const GM_registerMenuCommand = __gmBridge.GM_registerMenuCommand;",
     "const GM_unregisterMenuCommand = __gmBridge.GM_unregisterMenuCommand;",
     "const GM_addElement = __gmBridge.GM_addElement;",
@@ -1479,7 +1487,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.29",
+    version: "1.130.31",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -2499,10 +2507,10 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
             }
           }
           const summary = el("p", "margin:0 0 6px;font-size:12px;font-weight:700;color:"
-            + (remainingPairs.length ? "#ffd479" : "#9fd89f"),
+            + (remainingPairs.length ? "#ffd479" : (directory.length >= 2 && directory.some((row) => row.connections.length) ? "#9fd89f" : "#999")),
             remainingPairs.length
-              ? `남은 쌍 ${remainingPairs.length}개: ` + remainingPairs.map(([a, b]) => `${a.name || a.id.slice(0, 8)}–${b.name || b.id.slice(0, 8)}`).join(", ")
-              : "전부 연결 완료");
+              ? `남은 쌍 ${remainingPairs.length}개: ` + remainingPairs.map(([a, b]) => `${a.name || "이름 없음"}–${b.name || "이름 없음"}`).join(", ")
+              : (directory.length >= 2 && directory.some((row) => row.connections.length) ? "전부 연결 완료" : "연결 기록 없음"));
           summary.id = "muse-tools-connection-summary";
           const table = el("table", "width:100%;border-collapse:collapse;font-size:12px");
           table.id = "muse-tools-employee-table";
@@ -2610,8 +2618,11 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
             const raw = row?.value ?? row?.usage ?? "";
             const value = el("td", "padding:3px 4px;white-space:nowrap", raw === "" ? "" : String(Number(raw)));
             const reset = el("td", "padding:3px 4px;color:#bbb;white-space:nowrap", resetDateText(row?.resetsAt));
-            const addr = el("td", "max-width:180px;overflow-wrap:anywhere;padding:3px 4px;color:" + (self ? "#fff" : "#999") + ";cursor:pointer;text-decoration:underline", String(id));
-            addr.title = id + " (눌러서 삭제)";
+            // 사이드 채팅 ID는 앞자리(8자)만 표시하고, 마우스를 올리면 툴팁으로 전체 ID를 보인다.
+            const addr = el("td", "padding:3px 4px;white-space:nowrap;color:" + (self ? "#fff" : "#999") + ";cursor:pointer;text-decoration:underline", String(id).slice(0, 8));
+            addr.title = String(id);
+            addr.dataset.museToolsSideChatId = String(id);
+            addr.setAttribute("aria-label", String(id) + " (눌러서 삭제)");
             addr.addEventListener("click", () => showUsageDeleteConfirm(id));
             // 초대 링크: 설정 화면에 링크 글자를 표시하지 않는다. 등록 여부와 버튼만 보인다.
             const inviteCell = el("td", "padding:3px 4px;white-space:nowrap");
@@ -2662,7 +2673,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
             others.forEach((item, index) => {
               const state = connectedPair(id, item.id) ? "connected" : (invitedPair(id, item.id) ? "invited" : "none");
               const color = state === "connected" ? "#9fd89f" : (state === "invited" ? "#ffd479" : "#999");
-              const label = item.name || item.id.slice(0, 8);
+              const label = item.name || "이름 없음";
               const nameNode = el(self ? "button" : "span",
                 `color:${color};font-weight:700` + (self ? ";background:none;border:none;padding:0 1px;cursor:pointer;text-decoration:underline;font-size:12px" : ""),
                 label);

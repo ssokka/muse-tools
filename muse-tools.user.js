@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.83
+// @version      1.130.84
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -966,24 +966,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // 어느 창 설정에서 보내든, 서버 페이지에서 보내든 같은 고정 주소에 쌓이고
 // 각 창은 아직 받지 않은 번호만 자기 채팅에 넣고 보낸다.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!["muse-tools-broadcast-get", "muse-tools-broadcast-post"].includes(message?.type)) return false;
+  if (!["muse-tools-broadcast-get", "muse-tools-broadcast-post", "muse-tools-direct-get", "muse-tools-direct-post"].includes(message?.type)) return false;
   (async () => {
     const cfg = await chrome.storage.local.get({ museToolsUsageServer: "" });
     const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      const res = message.type === "muse-tools-broadcast-post"
-        ? await fetch(base + "/broadcast", {
+      const isDirect = message.type.startsWith("muse-tools-direct");
+      const path = isDirect ? "/direct" : "/broadcast";
+      const res = message.type.endsWith("-post")
+        ? await fetch(base + path, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content: String(message.content || ""), at: new Date().toISOString() }),
+            body: JSON.stringify({ id: String(message.id || ""), content: String(message.content || ""), at: new Date().toISOString() }),
             signal: controller.signal
           })
-        : await fetch(base + "/broadcast", { method: "GET", cache: "no-store", signal: controller.signal });
+        : await fetch(base + path + (isDirect ? "?id=" + encodeURIComponent(String(message.id || "")) : ""), { method: "GET", cache: "no-store", signal: controller.signal });
       let data = null;
       try { data = await res.json(); } catch {}
-      sendResponse({ ok: res.ok && data?.ok !== false, status: res.status, broadcast: data?.broadcast || null });
+      sendResponse({ ok: res.ok && data?.ok !== false, status: res.status, broadcast: data?.broadcast || null, direct: data?.direct || null });
     } catch (e) {
       sendResponse({ ok: false, reason: e?.name === "AbortError" ? "timeout" : "connection", detail: e?.message || String(e) });
     } finally { clearTimeout(timer); }
@@ -2405,9 +2407,24 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       insertAndSendChat(text);
     } catch {} finally { broadcastBusy = false; }
   }
+  async function pollDirect() {
+    const cfg = await safeStorageGet({ museToolsSelfId: "", museToolsDirectLastId: 0 });
+    const selfId = cfg?.museToolsSelfId || selfIdForInvite;
+    if (!selfId) return;
+    const res = await safeSendMessage({ type: "muse-tools-direct-get", id: selfId });
+    const direct = res?.direct;
+    if (!res?.ok || !direct || !String(direct.content || "").trim()) return;
+    if ((Number(direct.id) || 0) <= (Number(cfg?.museToolsDirectLastId) || 0)) return;
+    const input = findChatInput();
+    if (!input) return;
+    const current = "value" in input ? input.value : input.innerText;
+    if (current.trim()) return;
+    await safeStorageSet({ museToolsDirectLastId: Number(direct.id) || 0 });
+    insertAndSendChat(String(direct.content).trim());
+  }
   window.__museToolsPollBroadcast = pollBroadcast;
-  setTimeout(pollBroadcast, 2000);
-  setInterval(pollBroadcast, 5000);
+  setTimeout(() => { pollBroadcast(); pollDirect(); }, 2000);
+  setInterval(() => { pollBroadcast(); pollDirect(); }, 5000);
 
   const gear = document.createElement("button");
   gear.type = "button";
@@ -2713,6 +2730,36 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     noticeRow.append(noticeInput, noticeButtonRow);
     noticeBox.append(noticeRow, noticeStatus);
     bodyBox.appendChild(noticeBox);
+    // 개인 메시지: 전체 발송 밑에 각자한테 보내는 상자. 고른 한 사람 창에만 들어간다.
+    const directBox = el("div", "margin:10px 0 0;display:flex;flex-direction:column;gap:6px");
+    const directStatus = el("p", "display:none;margin:0;color:#cdbfe0;font-size:12px");
+    const setDirectStatus = (text) => { directStatus.textContent = text; directStatus.style.display = text ? "" : "none"; };
+    (async () => {
+      const res = await safeSendMessage({ type: "muse-tools-usage-names-get", bases: ["https://center.tailf3bf7b.ts.net"] });
+      const rows = res?.data?.usage || registeredDirectory;
+      for (const row of rows) {
+        if (!row?.id || !row?.name) continue;
+        const line = el("div", "display:flex;gap:6px;align-items:center");
+        const label = el("span", "flex:none;width:76px;font-size:12px;color:#ddd", String(row.name));
+        const input = document.createElement("textarea");
+        input.rows = 2;
+        input.placeholder = String(row.name) + "에게만 보냅니다.";
+        input.style.cssText = "flex:1;box-sizing:border-box;padding:6px;border:1px solid #555;border-radius:6px;background:#222;color:#eee;resize:vertical";
+        const button = el("button", "flex:none;margin:0;padding:5px 12px;border:1px solid #89749b;border-radius:6px;background:#4b3a58;color:#fff;cursor:pointer", "보내기");
+        button.type = "button";
+        button.addEventListener("click", async () => {
+          const content = input.value.trim();
+          if (!content) { setDirectStatus("메시지를 입력해 주세요."); return; }
+          const sent = await safeSendMessage({ type: "muse-tools-direct-post", id: String(row.id), content });
+          setDirectStatus(sent?.ok ? String(row.name) + "에게 보냈습니다." : "보내지 못했습니다.");
+          if (sent?.ok) input.value = "";
+        });
+        line.append(label, input, button);
+        directBox.appendChild(line);
+      }
+      directBox.appendChild(directStatus);
+    })();
+    bodyBox.appendChild(directBox);
 
     // 사용량 전송 + 사원 현황 표
     const usageBox = section("사원 현황");

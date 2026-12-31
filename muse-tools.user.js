@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.68
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.68 확장 프로그램 Tampermonkey판)
+// @version      1.130.69
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.69 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -29,7 +29,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.68 Tampermonkey판
+ * muse-tools 1.130.69 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -64,7 +64,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.68";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.69";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1026,14 +1026,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (typeof src === "string") src = isNames || !/^[\d.]+%?$/.test(src.trim()) ? { name: src } : { value: src };
       else if (typeof src === "number") src = { value: src };
       else if (!src || typeof src !== "object") src = {};
-      const rawName = String(pick(src, NAME_KEYS) ?? "").trim();
-      const name = rawName === "딸래미" ? "딸내미" : rawName;
+      const name = String(pick(src, NAME_KEYS) ?? "").trim();
       let key = String(id ?? pick(src, ID_KEYS) ?? "").trim();
       if (/^(?:-|unknown|null|undefined|none|미등록)$/i.test(key) || /^https?:\/\//i.test(key)) key = "";
       const byName = findByName(name) || (!key ? null : findByName(key));
       const placeholder = (byName && String(byName.id).startsWith("__missing__:")) || key.startsWith("__missing__:");
       // 이름 키/ID 없음/자리표시 행만 같은 이름에 합친다. 서로 다른 실제 ID는
-      // 이름이 같아도 별도 행으로 남긴다(딸내미·아버지 등이 이름 중복으로 사라지는 것 방지).
+      // 이름이 같아도 별도 행으로 남긴다(이름 중복으로 사라지는 것 방지).
       if (byName && (!key || key === byName.name || key.startsWith("__missing__:"))) key = String(byName.id);
       if (!key) key = name;
       if (!key) return null;
@@ -1188,10 +1187,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     for (const row of [...byId.values()]) {
       if (!/^[1-8]$/.test(String(row.id))) byId.delete(String(row.id));
     }
-    ["팀장", "와이프", "딸내미", "동생", "막내", "아버지", "어머니", "예비"].forEach((name, i) => {
-      const found = findByName(name);
-      if (found && (found.displayOrder === undefined || found.displayOrder === null || found.displayOrder === "")) found.displayOrder = i + 1;
-    });
+    for (const row of byId.values()) {
+      if (row.displayOrder === undefined || row.displayOrder === null || row.displayOrder === "") row.displayOrder = Number(row.id) || 0;
+    }
     // 관계 상대가 이름으로 기록됐으면 실제 ID로 바꿔 색 판정이 어긋나지 않게 한다.
     for (const row of byId.values()) {
       for (const field of ["connections", "invites"]) {
@@ -1838,7 +1836,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.68",
+    version: "1.130.69",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -2604,22 +2602,19 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       selfSelect.value = selfId;
       selfHint.textContent = selfId ? "" : (window.__museToolsSelfAutoFailed ? "자동으로 못 찾아 직접 골라 주세요" : "선택 전에는 사용량을 보내지 않습니다");
     };
-    const fallbackDirectory = ["팀장", "와이프", "딸내미", "동생", "막내", "아버지", "어머니", "예비"]
-      .map((name, index) => ({ id: String(index + 1), name }));
     const cachedDirectory = (cfg.museToolsRegisteredDirectory || []).filter((row) => row?.id && row?.name);
-    refreshSelfSelect((cachedDirectory.length ? cachedDirectory : fallbackDirectory).map((row) => [row.id, row]));
+    refreshSelfSelect(cachedDirectory.map((row) => [row.id, row]));
     // 내 이름 자동 매칭: 이름=번호 표를 이용해 이 창의 뮤즈 이름을 찾아
     // 선택 없이 자기 ID를 정한다. 저장소와 같은 주소 API 응답에서
     // 이름 항목만 읽고, 하나만 맞을 때 저장한다.
     if (!selfId) {
       (async () => {
         const variants = new Map();
-        for (const row of fallbackDirectory) {
+        for (const row of cachedDirectory) {
           variants.set(row.name, row.id);
-          if (row.name !== "팀장") variants.set(row.name + "사원", row.id);
+          variants.set(String(row.name).replace(/사원$/, ""), row.id);
+          variants.set(String(row.name).replace(/사원$/, "") + "사원", row.id);
         }
-        variants.set("딸래미", "3");
-        variants.set("딸래미사원", "3");
         const found = new Set();
         // 아바타 버튼의 aria-label이 이 창의 뮤즈 이름이다.
         try {

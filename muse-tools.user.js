@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.78
+// @version      1.130.81
 // @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
@@ -1621,6 +1621,50 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
     }
     const selfRow0 = registeredDirectory.find((row) => String(row.id) === String(selfId0));
+    // 연결 추가 화면이 열려 있으면 링크 복사(aria-label="링크 복사")를 눌러
+    // 복사된 초대 링크를 읽어 서버에 자기 초대 링크로 등록한다. 값은 기록하지 않는다.
+    const copyBtn = document.querySelector('button[aria-label="링크 복사"]');
+    if (copyBtn && Date.now() - (inviteLauncherClickedAt["링크 복사"] || 0) >= 60000) {
+      inviteLauncherClickedAt["링크 복사"] = Date.now();
+      copyBtn.click();
+      setTimeout(async () => {
+        try {
+          const text = String(await navigator.clipboard.readText() || "").trim();
+          if (/^https?:\/\//i.test(text)) {
+            chrome.runtime.sendMessage({ type: "muse-tools-invite-post",
+              bases: ["https://center.tailf3bf7b.ts.net"], id: selfId0, inviteLink: text });
+            record("초대 링크 복사·서버 등록");
+          } else {
+            record("초대 링크 복사 실패: 복사값이 링크가 아님");
+          }
+        } catch (e) {
+          record(`초대 링크 복사 실패: ${e?.name || "읽기 오류"}`);
+        }
+        setTimeout(() => history.back(), 800);
+      }, 500);
+      return true;
+    }
+    // 자기 초대 링크가 서버에 없으면 연결 추가 화면을 자동으로 연다.
+    if (selfRow0 && !selfRow0.hasInviteLink && !copyBtn
+      && Date.now() - (inviteLauncherClickedAt["연결 추가 열기"] || 0) >= 60000) {
+      const opener = document.querySelector('button[data-testid="connections-share-link"]')
+        || [...document.querySelectorAll('button,[role="button"]')].find((b) => {
+        const label = clean(b.getAttribute?.("aria-label") || b.title || b.textContent || "");
+        return /초대|연결 추가/.test(label) && !/검토|수락|완료|뒤로/.test(label);
+      });
+      if (opener) {
+        inviteLauncherClickedAt["연결 추가 열기"] = Date.now();
+        opener.click();
+        record("자기 초대 링크 없음: 연결 추가 화면 자동 열기");
+        return true;
+      }
+      if (location.pathname !== "/connections") {
+        inviteLauncherClickedAt["연결 추가 열기"] = Date.now();
+        record("자기 초대 링크 없음: /connections 로 이동");
+        location.href = "https://muse.ai/connections";
+        return true;
+      }
+    }
     // 이미 전부 연결됐으면 초대 설정·검토 버튼도 누르지 않는다.
     if (selfRow0 && registeredDirectory.filter((row) => String(row.id) !== String(selfId0))
       .every((row) => (selfRow0.connections || []).map(String).includes(String(row.id))

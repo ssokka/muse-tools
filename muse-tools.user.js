@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.65
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.65 확장 프로그램 Tampermonkey판)
+// @version      1.130.66
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.66 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -29,7 +29,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.65 Tampermonkey판
+ * muse-tools 1.130.66 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -64,7 +64,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.65";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.66";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1577,7 +1577,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         && clickOnce(safetyDone, `초대 완료 자동 클릭: ${counterpart0.name}`)) return true;
     }
     // 네트워크 활동의 검토 버튼: aria-label이 "상대이름님의 초대 검토"다.
-    const reviewAliases = { "이미자": "어머니사원", "어머니": "어머니사원", "아버지": "아버지사원", "예비": "예비사원", "딸래미사원": "딸내미사원" };
+    const reviewAliases = {};
     for (const button of findButtons(CLICKABLE)) {
       const m = clean(button.getAttribute?.("aria-label") || "").match(/^(.+?)님의 초대 검토$/);
       if (!m || labelOf(button) !== "검토") continue;
@@ -1605,25 +1605,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const cardText = card?.text || clean(document.body?.innerText || "");
       // 등록 목록만 수락: 카드 글에 등록된 이름이 있어야 한다.
       // 가족 인식은 서버에 등록된 초대 링크 목록으로 한다: 링크가 등록된 상대만 수락한다.
-      const headingRaw = (clean(document.body?.innerText || "").match(/([가-힣A-Za-z ]+?)님과 연결/) || [])[1]?.trim();
-      const headingAliases = { "이미자": "어머니사원", "어미니사원": "어머니사원", "딸래미사원": "딸내미사원" };
-      const headingName = headingAliases[headingRaw] || headingRaw;
+      const headingName = (clean(document.body?.innerText || "").match(/([가-힣A-Za-z ]+?)님과 연결/) || [])[1]?.trim();
       const counterpart = registeredDirectory.find((row) => String(row.id) !== String(selfId)
         && row.hasInviteLink && row.name === headingName)
         || registeredDirectory.find((row) => String(row.id) !== String(selfId)
         && row.hasInviteLink && row.name && cardText.includes(String(row.name))
         && !connectedIds.has(String(row.id)));
-      if (!counterpart) continue;
+      if (!counterpart && !analyzedAccept) continue;
       // 이미 연결된 쌍은 건너뛴다. 서버 기록과 화면의 네트워크 목록을 같이 본다.
       const networkListed = [...document.querySelectorAll('[data-testid*="pairing"],[data-testid*="connection"],[data-testid*="network"]')]
         .some((node) => { const t = clean(node.innerText || node.textContent || ""); return t.includes(String(counterpart.name)) && /연결됨|connected/i.test(t); });
       if (connectedIds.has(String(counterpart.id)) || networkListed
         || (counterpart.connections || []).map(String).includes(String(selfId))) continue;
-      if (!clickOnce(button, `초대장 승인 자동 허용: ${counterpart.name}`)) continue;
+      if (!clickOnce(button, `초대장 승인 자동 허용: ${counterpart?.name || headingName || ""}`)) continue;
       if (location.pathname.startsWith("/connections")) {
         setTimeout(() => { try { window.close(); } catch {} }, 3000);
       }
       // 연결 쌍을 서버에 남긴다. 링크는 보내지 않는다.
+      if (!counterpart) return true;
       try {
         const sent = chrome.runtime.sendMessage({
           type: "muse-tools-connections-post",
@@ -1820,7 +1819,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.65",
+    version: "1.130.66",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {

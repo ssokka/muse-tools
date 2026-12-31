@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.42
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.42 확장 프로그램 Tampermonkey판)
+// @version      1.130.43
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.43 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.42 Tampermonkey판
+ * muse-tools 1.130.43 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -63,7 +63,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.42";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.43";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1774,7 +1774,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.42",
+    version: "1.130.43",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -2786,11 +2786,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
             dragHandle.dataset.museToolsDragHandle = "1";
             dragHandle.addEventListener("dragstart", (e) => { dragId = String(id); try { e.dataTransfer.setData("text/plain", String(id)); e.dataTransfer.effectAllowed = "move"; } catch {} });
             dragHandle.addEventListener("dragend", () => { dragId = ""; });
-            const upButton = smallButton("↑"); upButton.style.padding = "2px 4px"; upButton.title = "위로 옮기기"; upButton.dataset.museToolsMoveUp = "1";
-            upButton.addEventListener("click", () => moveRow(id, -1));
-            const downButton = smallButton("↓"); downButton.style.padding = "2px 4px"; downButton.title = "아래로 옮기기"; downButton.dataset.museToolsMoveDown = "1";
-            downButton.addEventListener("click", () => moveRow(id, 1));
-            orderCell.append(dragHandle, upButton, downButton);
+            orderCell.append(dragHandle);
             // 이름: 서버 저장·수정. blur 때 이름만 서버로 보낸다.
             const nameCell = el("td", "padding:3px 4px;white-space:nowrap");
             const input = document.createElement("input");

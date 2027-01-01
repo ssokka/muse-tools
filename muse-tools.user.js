@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.116
-// @description  팀장 깨우기·사원 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.116 확장 프로그램 Tampermonkey판)
+// @version      1.130.118
+// @description  팀장 깨우기·사원 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.118 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.116 Tampermonkey판
+ * muse-tools 1.130.118 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -73,7 +73,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.116";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.118";
   // 핫 적용 때 새 코드에 직접 건네는 버전 값. 샌드박스 window와 페이지 window가
   // 갈리면 window.__museToolsHotVersion이 새 코드에 닿지 않으므로 이 값을 먼저 쓴다.
   const hotVersion = String((typeof __museToolsHotVersionValue !== "undefined"
@@ -888,7 +888,11 @@ async function checkAutoUpdate() {
     // 성공 기록은 여기서(옛 인스턴스) 쓰지 않는다. 적용된 새 인스턴스가
     // 시작할 때 직접 남긴다. 옛 인스턴스가 뒤늦게 쓰면 새 인스턴스
     // 메모리의 기록 배열에 덮여 사라진다.
-    await window.__museToolsHotApply?.(scriptCode, version);
+    const applied = await window.__museToolsHotApply?.(scriptCode, version);
+    if (!applied) {
+      await recordAutoUpdate(`자동 업데이트 실패: ${version} 적용 후 실행 버전 ${window.__museToolsTampermonkey?.version || "없음"}`);
+      try { await fetch(DEFAULT_USAGE_SERVER + "/approval-card-stuck", { method: "POST", headers: await windowTokenHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ label: `auto-update-fail from=${chrome.runtime.getManifest().version} to=${version} running=${window.__museToolsTampermonkey?.version || ""}`, roomId: location.pathname, cardVisibleMs: 0, reloadCount: 0, at: new Date().toISOString() }) }); } catch {}
+    }
   } catch (e) {
     await recordAutoUpdate(`자동 업데이트 실패: ${e?.name || "Error"}: ${e?.message || e}`);
     // 확인 실패가 확장 동작을 막지 않는다. 다음 확인 주기에서 다시 본다.
@@ -922,7 +926,7 @@ ensureSharedFolderCheck();
 ensureWakeCheck();
 ensureAutoUpdateCheck();
 startOrderDelayMs().then((delay) => setTimeout(checkAutoUpdate, delay)); // 1번 창 먼저 확인
-setInterval(checkAutoUpdate, 30000); // 30초마다 확인해 여덟 창 모두 빨리 자동으로 업데이트한다
+startOrderDelayMs().then((delay) => setInterval(checkAutoUpdate, 60000)); // 확인 주기 1분, 1번 창 아닌 창은 시작 30초 지연 뒤 첫 확인
 refreshMusePagesOnVersionChange();
 
 const DEFAULT_USAGE_SERVER = "https://center.tailf3bf7b.ts.net";
@@ -1077,6 +1081,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // 승인 카드가 새로고침 2번 뒤에도 남아 있으면 center 사용량 서버로 상태를 보고한다.
 // 보고에는 창 이름표, 카드가 떠 있는 시간, 새로고침 횟수가 들어간다.
 // 사용량 전송 토글과 무관하게 보내되, 서버 주소 설정은 사용량 서버 설정을 그대로 쓴다.
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== "muse-tools-records-post") return false;
+  (async () => {
+    const cfg = await chrome.storage.local.get({ museToolsUsageServer: "", museToolsSelfId: "" });
+    const id = String(message.id || cfg.museToolsSelfId || "");
+    if (!id) { sendResponse({ ok: false, error: "no self id" }); return; }
+    const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
+    try {
+      let res = await fetch(base + "/records", { method: "POST",
+        headers: await windowTokenHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ id, records: Array.isArray(message.records) ? message.records.slice(-50) : [] }) });
+      if (res.status === 401 && await reregisterWindowToken(base)) {
+        res = await fetch(base + "/records", { method: "POST",
+          headers: await windowTokenHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ id, records: Array.isArray(message.records) ? message.records.slice(-50) : [] }) });
+      }
+      sendResponse({ ok: res.ok, status: res.status });
+    } catch (e) { sendResponse({ ok: false, error: String(e?.message || e) }); }
+  })();
+  return true;
+});
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== "muse-tools-approval-card-stuck-report") return false;
   (async () => {
@@ -2797,7 +2822,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.116",
+    version: "1.130.118",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -3583,7 +3608,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     // 확장 업데이트 자동 새로고침 뒤에도 설정 버튼을 누르면 바로 나타나게,
     // 저장소를 읽기 전에 패널 껍데기부터 먼저 띄운다.
     // 사용량 표가 한 줄씩 보이게 가로를 넓힌다.
-    panel = el("div", "position:fixed;left:76px;bottom:20px;z-index:2147483646;width:700px;min-width:600px;max-width:calc(100vw - 92px);max-height:88vh;overflow:auto;resize:vertical;min-height:220px;box-sizing:border-box;padding:14px 16px;border:1px solid #444;border-radius:14px;background:rgba(24,24,24,.97);color:#eee;font:13px/1.5 system-ui,sans-serif;box-shadow:0 8px 30px #000a");
+    panel = el("div", "position:fixed;left:76px;bottom:20px;z-index:2147483646;width:700px;min-width:600px;max-width:calc(100vw - 92px);max-height:88vh;overflow:auto;resize:vertical;min-height:220px;box-sizing:border-box;padding:14px 16px;border:1px solid #444;border-radius:8px;background:rgba(24,24,24,.97);color:#eee;font:13px/1.5 system-ui,sans-serif;box-shadow:0 8px 30px #000a");
     panel.id = "muse-tools-settings-panel";
     (document.body || document.documentElement).appendChild(panel);
     const thisPanel = panel;
@@ -3966,7 +3991,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     let usageDeleteConfirm = null;
     function showUsageDeleteConfirm(id) {
       usageDeleteConfirm?.remove();
-      const box = el("div", "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:10;width:300px;max-width:calc(100% - 32px);box-sizing:border-box;padding:14px;border:1px solid #666;border-radius:12px;background:#262626;color:#eee;box-shadow:0 8px 30px #000c");
+      const box = el("div", "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:10;width:300px;max-width:calc(100% - 32px);box-sizing:border-box;padding:14px;border:1px solid #666;border-radius:8px;background:#262626;color:#eee;box-shadow:0 8px 30px #000c");
       box.id = "muse-tools-usage-delete-confirm";
       box.appendChild(el("p", "margin:0 0 6px;font-size:13px", "이 사용량 행을 삭제할까요?"));
       box.appendChild(el("p", "margin:0 0 12px;font-size:12px;color:#bbb;word-break:break-all", id));
@@ -4390,7 +4415,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     let recordsDeleteConfirm = null;
     recordsDeleteButton.addEventListener("click", () => {
       recordsDeleteConfirm?.remove();
-      const box = el("div", "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:10;width:300px;max-width:calc(100% - 32px);box-sizing:border-box;padding:14px;border:1px solid #666;border-radius:12px;background:#262626;color:#eee;box-shadow:0 8px 30px #000c");
+      const box = el("div", "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:10;width:300px;max-width:calc(100% - 32px);box-sizing:border-box;padding:14px;border:1px solid #666;border-radius:8px;background:#262626;color:#eee;box-shadow:0 8px 30px #000c");
       box.id = "muse-tools-records-delete-confirm";
       box.appendChild(el("p", "margin:0 0 12px;font-size:13px", "최근 기록을 모두 삭제할까요?"));
       const row = el("div", "display:flex;gap:8px;justify-content:flex-end");
@@ -4413,6 +4438,11 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       panel.appendChild(box);
     });
     renderRecords();
+    // 최근 기록을 서버로 보내 팀장·담당이 사원 현황 기록·취합 칸에서 직접 읽게 한다.
+    safeSendMessage({ type: "muse-tools-records-post", records: [
+      ...approvalRecords.map((r) => ({ at: recordTime(r), kind: "승인", text: String(r?.text || r?.message || r) })),
+      ...fileRecords.map((r) => ({ at: recordTime(r), kind: "파일", text: String(r?.text || r?.message || r) }))
+    ].sort((a, b) => a.at - b.at).slice(-50) });
     try { chrome.storage?.onChanged?.addListener((changes) => {
       let changed = false;
       if (changes.museToolsApprovalHistory) { approvalRecords = changes.museToolsApprovalHistory.newValue || []; changed = true; }
@@ -4470,7 +4500,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     const autoUpdatePeriodRow = el("div", "display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin:8px 0 0;font-size:12px;color:#bbb");
     const autoUpdatePeriodInput = document.createElement("input");
     autoUpdatePeriodInput.type = "number"; autoUpdatePeriodInput.min = "1"; autoUpdatePeriodInput.max = "1440"; autoUpdatePeriodInput.step = "1";
-    autoUpdatePeriodInput.value = String(Math.max(1, Number(cfg.museToolsAutoUpdateCheckMinutes) || 15));
+    autoUpdatePeriodInput.value = String(Math.max(1, Number(cfg.museToolsAutoUpdateCheckMinutes) || 1));
     autoUpdatePeriodInput.style.cssText = "width:56px;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee";
     autoUpdatePeriodInput.addEventListener("input", () => {
       const v = Math.min(1440, Math.max(1, Number(autoUpdatePeriodInput.value) || 15));
@@ -4832,7 +4862,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     if (panel?.isConnected) return;
     panel = document.createElement("aside");
     panel.id = "mainmuse-nudge-panel";
-    panel.style.cssText = "position:fixed;right:14px;bottom:250px;z-index:2147483647;width:340px;max-width:min(340px,calc(100vw - 28px));max-height:230px;overflow:auto;padding:9px 11px;border:1px solid #665b74;border-radius:10px;background:rgba(30,27,34,.94);color:#f4eff9;font:12px/1.4 system-ui,sans-serif;box-shadow:0 3px 14px #0005;pointer-events:auto";
+    panel.style.cssText = "position:fixed;right:14px;bottom:250px;z-index:2147483647;width:340px;max-width:min(340px,calc(100vw - 28px));max-height:230px;overflow:auto;padding:9px 11px;border:1px solid #665b74;border-radius:8px;background:rgba(30,27,34,.94);color:#f4eff9;font:12px/1.4 system-ui,sans-serif;box-shadow:0 3px 14px #0005;pointer-events:auto";
     document.documentElement.appendChild(panel);
     applyPanelPosition();
     renderPanel();
@@ -4874,7 +4904,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     panel.style.display = "none"; panel.style.width = wakePanelCollapsed ? "44px" : "340px";
     panel.style.maxHeight = wakePanelCollapsed ? "44px" : "70vh";
     panel.style.padding = wakePanelCollapsed ? "2px" : "9px 11px";
-    panel.style.borderRadius = wakePanelCollapsed ? "999px" : "10px";
+    panel.style.borderRadius = wakePanelCollapsed ? "999px" : "8px";
     panel.style.overflow = wakePanelCollapsed ? "hidden" : "auto";
     if (wakePanelCollapsed) {
       const expand = document.createElement("button");

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.108
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.108 확장 프로그램 Tampermonkey판)
+// @version      1.130.109
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.109 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -29,7 +29,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.108 Tampermonkey판
+ * muse-tools 1.130.109 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -74,7 +74,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.108";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.109";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -859,9 +859,29 @@ const DEFAULT_USAGE_SERVER = "https://center.tailf3bf7b.ts.net";
 // 예전에 저장된 center 주소는 기본 IP 주소로 바꿔 표·전송에 쓴다.
 const normalizeUsageServer = (v) => { const s = String(v || "").trim().replace(/\/$/, ""); return (s === "http://center:18090" || s === "http://100.90.0.1:18090") ? DEFAULT_USAGE_SERVER : s; };
 // 보안 통합(지시 #62): center 보호 주소에는 창 토큰을 붙인다. VM 토큰과 섞지 않는다.
+// 401 복구(지시 #66): 창 토큰은 safeStorage(GM)에 저장되므로, chrome.storage.local을
+// 직접 읽지 않고 safeStorageGet으로 읽는다. safeStorageGet은 GM 저장값을 먼저 읽고,
+// 없으면 chrome.storage.local로 한 번 더 확인한다(빈 토큰 전송으로 인한 401 방지).
+const safeStorageGet = async (defaults) => {
+  const result = { ...(defaults || {}) };
+  let gmHit = false;
+  try {
+    if (typeof GM_getValue === "function") {
+      for (const key of Object.keys(result)) {
+        const value = GM_getValue(key, undefined);
+        if (value !== undefined) { result[key] = value; gmHit = true; }
+      }
+    }
+  } catch {}
+  if (gmHit) return result;
+  try {
+    const cfg = await chrome.storage.local.get(defaults);
+    return { ...result, ...(cfg || {}) };
+  } catch { return result; }
+};
 async function windowTokenHeaders(extra = {}) {
   try {
-    const cfg = await chrome.storage.local.get({ museToolsMsgWindowToken: "" });
+    const cfg = await safeStorageGet({ museToolsMsgWindowToken: "" });
     return { ...extra, "X-Muse-Token": String(cfg?.museToolsMsgWindowToken || "") };
   } catch { return { ...extra, "X-Muse-Token": "" }; }
 }
@@ -2531,7 +2551,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.108",
+    version: "1.130.109",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -5107,7 +5127,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     if (!doFetch) return { ok: false, method: "server", reason: "fetch 없음" };
     const data = collect(doc, win);
     let _tok = "";
-    try { const _cfg = await chrome.storage.local.get({ museToolsMsgWindowToken: "" }); _tok = String(_cfg?.museToolsMsgWindowToken || ""); } catch {}
+    try { _tok = String((typeof GM_getValue === "function" ? GM_getValue("museToolsMsgWindowToken", "") : "") || ""); } catch {}
+    if (!_tok) { try { const _cfg = await chrome.storage.local.get({ museToolsMsgWindowToken: "" }); _tok = String(_cfg?.museToolsMsgWindowToken || ""); } catch {} }
     const res = await doFetch(base + "/screen-dump", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Muse-Token": _tok },

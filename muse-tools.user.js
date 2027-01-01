@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.106
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.106 확장 프로그램 Tampermonkey판)
+// @version      1.130.107
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.107 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -29,7 +29,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.106 Tampermonkey판
+ * muse-tools 1.130.107 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -74,7 +74,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.106";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.107";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -858,11 +858,18 @@ refreshMusePagesOnVersionChange();
 const DEFAULT_USAGE_SERVER = "https://center.tailf3bf7b.ts.net";
 // 예전에 저장된 center 주소는 기본 IP 주소로 바꿔 표·전송에 쓴다.
 const normalizeUsageServer = (v) => { const s = String(v || "").trim().replace(/\/$/, ""); return (s === "http://center:18090" || s === "http://100.90.0.1:18090") ? DEFAULT_USAGE_SERVER : s; };
+// 보안 통합(지시 #62): center 보호 주소에는 창 토큰을 붙인다. VM 토큰과 섞지 않는다.
+async function windowTokenHeaders(extra = {}) {
+  try {
+    const cfg = await chrome.storage.local.get({ museToolsMsgWindowToken: "" });
+    return { ...extra, "X-Muse-Token": String(cfg?.museToolsMsgWindowToken || "") };
+  } catch { return { ...extra, "X-Muse-Token": "" }; }
+}
 const isPersonId = (v) => /^(?:[0-9]{1,3}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(String(v || "").trim());
 async function attemptUsagePost(base, item) {
   if (!isPersonId(item?.selfId)) return true; // 사람 ID가 아니면 이름 없는 새 행을 만들지 않게 버린다
   try {
-    const res = await fetch(base + "/usage", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: item.selfId || "", value: item.usage, at: item.readAt, resetsAt: item.resetsAt || null }) });
+    const res = await fetch(base + "/usage", { method: "POST", headers: await windowTokenHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ id: item.selfId || "", value: item.usage, at: item.readAt, resetsAt: item.resetsAt || null }) });
     return res.ok;
   } catch { return false; }
 }
@@ -920,7 +927,7 @@ async function retryAutoOffUsage() {
   if ((cfg.museToolsUsagePending || []).length) { await sendUsageReport(null); return; }
   const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
   let ok = false;
-  try { const r = await fetch(base + "/usage", { method: "GET" }); ok = r.ok; } catch {}
+  try { const r = await fetch(base + "/usage", { method: "GET", headers: await windowTokenHeaders() }); ok = r.ok; } catch {}
   if (ok) await chrome.storage.local.set({ museToolsUsageSendEnabled: true, museToolsUsageAutoOff: false, museToolsUsageFailCount: 0 });
   else await chrome.storage.local.set({ museToolsUsageLastRetryAt: Date.now() });
 }
@@ -945,7 +952,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     try {
       const res = await fetch(base + "/approval-card-stuck", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await windowTokenHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           label: String(message.label || ""),
           roomId: String(message.roomId || ""),
@@ -979,11 +986,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const res = message.type.endsWith("-post")
         ? await fetch(base + path, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: await windowTokenHeaders({ "Content-Type": "application/json" }),
             body: JSON.stringify({ id: String(message.id || ""), content: String(message.content || ""), at: new Date().toISOString() }),
             signal: controller.signal
           })
-        : await fetch(base + path + (isDirect ? "?id=" + encodeURIComponent(String(message.id || "")) + "&after=" + encodeURIComponent(String(message.after || 0)) : ""), { method: "GET", cache: "no-store", signal: controller.signal });
+        : await fetch(base + path + (isDirect ? "?id=" + encodeURIComponent(String(message.id || "")) + "&after=" + encodeURIComponent(String(message.after || 0)) : ""), { method: "GET", cache: "no-store", headers: await windowTokenHeaders(), signal: controller.signal });
       let data = null;
       try { data = await res.json(); } catch {}
       sendResponse({ ok: res.ok && data?.ok !== false, status: res.status, broadcast: data?.broadcast || null, direct: data?.direct || null });
@@ -1030,7 +1037,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const cfg = await chrome.storage.local.get({ museToolsUsageSendEnabled: true, museToolsUsageServer: "" });
     if (!cfg.museToolsUsageSendEnabled) { sendResponse({ ok: false }); return; }
     const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
-    try { const r = await fetch(base + "/usage", { method: "GET" }); sendResponse({ ok: r.ok }); } catch { sendResponse({ ok: false }); }
+    try { const r = await fetch(base + "/usage", { method: "GET", headers: await windowTokenHeaders() }); sendResponse({ ok: r.ok }); } catch { sendResponse({ ok: false }); }
   })();
   return true;
 });
@@ -1300,21 +1307,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         // 주소가 안 닿아 오래 걸리면 시간 제한으로 끊고 다음 주소로 넘어간다.
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 5000);
+        const headers = await windowTokenHeaders({ "Content-Type": "application/json" });
         let res;
         try {
           res = message.type.endsWith("-get")
-            ? await fetch(base + "/usage", { method: "GET", cache: "no-store", signal: controller.signal })
+            ? await fetch(base + "/usage", { method: "GET", cache: "no-store", headers, signal: controller.signal })
             : message.type === "muse-tools-usage-delete-post"
-              ? await fetch(base + "/usage/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: message.id || "" }), signal: controller.signal })
+              ? await fetch(base + "/usage/delete", { method: "POST", headers, body: JSON.stringify({ id: message.id || "" }), signal: controller.signal })
                 : message.type === "muse-tools-connections-post"
-                  ? await fetch(base + "/connections", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: message.id || "", otherId: message.otherId || "", connected: message.connected !== false }), signal: controller.signal })
+                  ? await fetch(base + "/connections", { method: "POST", headers, body: JSON.stringify({ id: message.id || "", otherId: message.otherId || "", connected: message.connected !== false }), signal: controller.signal })
                   : message.type === "muse-tools-invites-post"
-                    ? await fetch(base + "/invites", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: message.id || "", otherId: message.otherId || "", invited: message.invited !== false }), signal: controller.signal })
+                    ? await fetch(base + "/invites", { method: "POST", headers, body: JSON.stringify({ id: message.id || "", otherId: message.otherId || "", invited: message.invited !== false }), signal: controller.signal })
                     : message.type === "muse-tools-version-post"
-                      ? await fetch(base + "/version", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: message.id || "", version: message.version || "", at: new Date().toISOString() }), signal: controller.signal })
+                      ? await fetch(base + "/version", { method: "POST", headers, body: JSON.stringify({ id: message.id || "", version: message.version || "", at: new Date().toISOString() }), signal: controller.signal })
                     : message.type === "muse-tools-order-post"
-                      ? await fetch(base + "/order", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(message.orders && typeof message.orders === "object" ? { orders: message.orders } : { id: message.id || "", displayOrder: message.displayOrder ?? null }), signal: controller.signal })
-                  : await fetch(base + "/names", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(message.names || {}), signal: controller.signal });
+                      ? await fetch(base + "/order", { method: "POST", headers, body: JSON.stringify(message.orders && typeof message.orders === "object" ? { orders: message.orders } : { id: message.id || "", displayOrder: message.displayOrder ?? null }), signal: controller.signal })
+                  : await fetch(base + "/names", { method: "POST", headers, body: JSON.stringify(message.names || {}), signal: controller.signal });
         } finally { clearTimeout(timer); }
         if (!res.ok) { failReason = "http"; failDetail = `HTTP ${res.status} ${res.statusText || ""}`.trim(); continue; }
         let data = null;
@@ -1382,9 +1390,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         let res;
         try {
           res = route[0] === "GET"
-            ? await fetch(base + route[1], { method: "GET", cache: "no-store", signal: controller.signal })
+            ? await fetch(base + route[1], { method: "GET", cache: "no-store", headers: await windowTokenHeaders(), signal: controller.signal })
             : await fetch(base + route[1], { method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: await windowTokenHeaders({ "Content-Type": "application/json" }),
                 body: JSON.stringify(route[2]()), signal: controller.signal });
         } finally { clearTimeout(timer); }
         const text = await res.text();
@@ -2523,7 +2531,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.106",
+    version: "1.130.107",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -5098,9 +5106,11 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     const doFetch = fetchFn || (typeof fetch !== "undefined" ? fetch : null);
     if (!doFetch) return { ok: false, method: "server", reason: "fetch 없음" };
     const data = collect(doc, win);
+    let _tok = "";
+    try { const _cfg = await chrome.storage.local.get({ museToolsMsgWindowToken: "" }); _tok = String(_cfg?.museToolsMsgWindowToken || ""); } catch {}
     const res = await doFetch(base + "/screen-dump", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Muse-Token": _tok },
       body: JSON.stringify(data),
     });
     return { ok: Boolean(res && res.ok), method: "server", status: res && res.status, counts: data.counts };

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.105
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.76 확장 프로그램 Tampermonkey판)
+// @version      1.130.106
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.106 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -29,7 +29,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.76 Tampermonkey판
+ * muse-tools 1.130.106 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -74,7 +74,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.76";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.106";
   const hotVersion = String(window.__museToolsHotVersion || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
@@ -1134,8 +1134,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (value !== undefined) base.value = value;
       const reset = pick(src, ["resetsAt", "resets_at", "resetAt", "reset_at", "reset", "resetDate", "resets"]);
       if (reset !== undefined) base.resetsAt = reset;
-      const invite = pick(src, ["inviteLink", "invite_link", "inviteUrl", "invite_url", "invitationLink", "invitation_link", "invite"]);
-      if (invite !== undefined && /^https?:\/\//i.test(String(invite).trim())) base.inviteLink = String(invite).trim();
+      // 초대 링크는 일회성이라 행에 담지 않는다. 옛 필드는 버린다.
+      for (const k of ["inviteLink", "invite_link", "inviteUrl", "invite_url",
+                       "invitationLink", "invitation_link", "invite"]) delete base[k];
       const order = pick(src, ["displayOrder", "display_order", "order", "sortOrder", "sort_order", "sortIndex", "position", "seq"]);
       if (order !== undefined && Number.isFinite(Number(order))) base.displayOrder = Number(order);
       const rel = [
@@ -1281,7 +1282,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   window.__museToolsMergeNamesUsageRows = mergeNamesUsageRows;
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!["muse-tools-usage-names-get", "muse-tools-usage-names-post", "muse-tools-usage-delete-post", "muse-tools-invite-post", "muse-tools-connections-post", "muse-tools-invites-post", "muse-tools-order-post", "muse-tools-version-post"].includes(message?.type)) return false;
+  if (!["muse-tools-usage-names-get", "muse-tools-usage-names-post", "muse-tools-usage-delete-post", "muse-tools-connections-post", "muse-tools-invites-post", "muse-tools-order-post", "muse-tools-version-post"].includes(message?.type)) return false;
   (async () => {
     const cfg0 = await chrome.storage.local.get({ museToolsUsageServer: "" }).catch(() => ({}));
     const bases = (Array.isArray(message.bases) && message.bases.length ? message.bases
@@ -1305,8 +1306,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             ? await fetch(base + "/usage", { method: "GET", cache: "no-store", signal: controller.signal })
             : message.type === "muse-tools-usage-delete-post"
               ? await fetch(base + "/usage/delete", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: message.id || "" }), signal: controller.signal })
-              : message.type === "muse-tools-invite-post"
-                ? await fetch(base + "/invite", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: message.id || "", inviteLink: message.inviteLink || "" }), signal: controller.signal })
                 : message.type === "muse-tools-connections-post"
                   ? await fetch(base + "/connections", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: message.id || "", otherId: message.otherId || "", connected: message.connected !== false }), signal: controller.signal })
                   : message.type === "muse-tools-invites-post"
@@ -1345,6 +1344,67 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   })();
   return true;
 });
+
+// 쌍 연결 명령 전달: 초대 링크는 일회성이라 표에 등록하지 않고, 명령을 받은
+// 창이 새로 복사한 링크를 상대 창에 바로 던지는 데만 쓴다. 링크 값은
+// 기록·저장하지 않는다.
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  const routes = {
+    "muse-tools-pair-command-post": ["POST", "/pair-command",
+      () => ({ fromId: message.fromId || "", toId: message.toId || "" })],
+    "muse-tools-pair-poll-get": ["GET",
+      "/pair-command?id=" + encodeURIComponent(message.id || ""), null],
+    "muse-tools-pair-link-post": ["POST", "/pair-link",
+      () => ({ commandId: message.commandId || "", fromId: message.fromId || "", link: message.link || "" })],
+    "muse-tools-pair-consume-post": ["POST", "/pair-command/consume",
+      () => ({ commandId: message.commandId || "", toId: message.toId || "" })],
+    "muse-tools-pair-result-post": ["POST", "/pair-command/result",
+      () => ({ commandId: message.commandId || "", id: message.id || "",
+               ok: message.ok === true, error: String(message.error || "").slice(0, 200) })]
+  };
+  const route = routes[message?.type];
+  if (!route) return false;
+  (async () => {
+    const cfg0 = await chrome.storage.local.get({ museToolsUsageServer: "" }).catch(() => ({}));
+    const bases = (Array.isArray(message.bases) && message.bases.length ? message.bases
+      : [normalizeUsageServer(cfg0?.museToolsUsageServer) || DEFAULT_USAGE_SERVER])
+      .map((b) => normalizeUsageServer(b));
+    let failReason = "connection";
+    let failDetail = "";
+    for (const base of bases) {
+      try {
+        let permitted = true;
+        try { permitted = await chrome.permissions.contains({ origins: [new URL(base).origin + "/*"] }); }
+        catch (e) { permitted = false; failDetail = e?.message || String(e); }
+        if (!permitted) { failReason = "permission"; continue; }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        let res;
+        try {
+          res = route[0] === "GET"
+            ? await fetch(base + route[1], { method: "GET", cache: "no-store", signal: controller.signal })
+            : await fetch(base + route[1], { method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(route[2]()), signal: controller.signal });
+        } finally { clearTimeout(timer); }
+        const text = await res.text();
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+        // 서버가 답한 경우(거부 포함)는 다른 주소로 다시 보내지 않는다.
+        // 같은 링크·같은 명령을 재시도하지 않기 위해서다.
+        sendResponse({ ok: Boolean(res.ok && data?.ok), status: res.status,
+                       base, data, error: data?.error || "" });
+        return;
+      } catch (e) {
+        failReason = e?.name === "AbortError" ? "timeout" : "connection";
+        failDetail = `${e?.name || "Error"}: ${e?.message || e}`;
+      }
+    }
+    sendResponse({ ok: false, reason: failReason, detail: failDetail });
+  })();
+  return true;
+});
+
 
 chrome.action.onClicked.addListener((tab) => {
   if (tab?.id) chrome.tabs.sendMessage(tab.id, { type: "muse-tools-toggle-settings" }).catch(() => {});
@@ -1587,28 +1647,34 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   const inviteLauncherClickedAt = {};
   let directoryFetchedAt = 0;
-  function refreshRegisteredDirectory() {
-    if (Date.now() - directoryFetchedAt < 30000) return;
+  function refreshRegisteredDirectory(force) {
+    if (!force && Date.now() - directoryFetchedAt < 30000) return Promise.resolve();
     directoryFetchedAt = Date.now();
-    (async () => {
-      try {
-        const res = await chrome.runtime.sendMessage({ type: "muse-tools-usage-names-get", bases: ["https://center.tailf3bf7b.ts.net"] });
-        const rows = res?.data?.usage;
-        if (!res?.ok || !Array.isArray(rows)) return;
-        registeredDirectory = rows.map((row) => ({
-          id: String(row.id || ""), name: String(row.name || ""),
-          hasInviteLink: Boolean(String(row.inviteLink || row.invite_link || "").trim()),
-          inviteLink: String(row.inviteLink || row.invite_link || "").trim(),
-          connections: Array.isArray(row.connections) ? row.connections.map(String) : [],
-          invites: Array.isArray(row.invites) ? row.invites.map(String) : []
-        })).filter((row) => row.id);
-        safeStorageSet({ museToolsRegisteredDirectory: registeredDirectory.map(({ inviteLink, ...rest }) => rest) });
-      } catch {}
-    })();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => { if (!done) { done = true; resolve(); } };
+      (async () => {
+        try {
+          const res = await chrome.runtime.sendMessage({ type: "muse-tools-usage-names-get", bases: ["https://center.tailf3bf7b.ts.net"] });
+          const rows = res?.data?.usage;
+          if (res?.ok && Array.isArray(rows)) {
+            // 초대 링크는 일회성이라 등록 목록에 담지 않는다.
+            registeredDirectory = rows.map((row) => ({
+              id: String(row.id || ""), name: String(row.name || ""),
+              connections: Array.isArray(row.connections) ? row.connections.map(String) : [],
+              invites: Array.isArray(row.invites) ? row.invites.map(String) : []
+            })).filter((row) => row.id);
+            safeStorageSet({ museToolsRegisteredDirectory: registeredDirectory });
+          }
+        } catch {}
+        finish();
+      })();
+      setTimeout(finish, 6000);
+    });
   }
 
   function scanInvites() {
-    if (!inviteAutoAccept || globalPaused) return false;
+    if (!inviteAutoAccept || globalPaused || pairBusy) return false;
     refreshRegisteredDirectory();
     if (!selfIdForInvite && registeredDirectory.length) {
       // 설정을 열지 않은 창에서도 아바타 이름을 서버 등록 목록과 맞춰 자기 ID를 정한다.
@@ -1659,44 +1725,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
     }
     const selfRow0 = registeredDirectory.find((row) => String(row.id) === String(selfId0));
-    // 연결 추가 화면이 열려 있으면 링크 복사(aria-label="링크 복사")를 눌러
-    // 복사된 초대 링크를 읽어 서버에 자기 초대 링크로 등록한다. 값은 기록하지 않는다.
-    // 동생사원 실제 화면 분석: 연결 링크 공유 버튼은 창을 열지 않고
-    // 누르면 바로 링크를 복사한다. 링크 복사 버튼과 같은 방식으로 등록한다.
-    const shareBtn = [...document.querySelectorAll("button")]
-      .find((b) => clean(b.textContent || "") === "연결 링크 공유");
-    const copyBtn = document.querySelector('button[aria-label="링크 복사"]') || shareBtn;
-    if (copyBtn && Date.now() - (inviteLauncherClickedAt["링크 복사"] || 0) >= 60000) {
-      inviteLauncherClickedAt["링크 복사"] = Date.now();
-      // 클립보드에 쓰는 값을 그 자리에서 받아 등록한다. 붙여넣기·읽기 허락이 필요 없다.
-      let captured = "";
-      const clipboard = navigator.clipboard;
-      const originalWrite = clipboard?.writeText?.bind(clipboard);
-      if (clipboard && originalWrite) {
-        try {
-          clipboard.writeText = async (value) => { captured = String(value || ""); return originalWrite(value); };
-        } catch {}
-      }
-      copyBtn.click();
-      setTimeout(async () => {
-        try {
-          if (clipboard && originalWrite) { try { clipboard.writeText = originalWrite; } catch {} }
-          const text = captured.trim()
-            || String(await navigator.clipboard.readText() || "").trim();
-          if (/^https?:\/\//i.test(text)) {
-            chrome.runtime.sendMessage({ type: "muse-tools-invite-post",
-              bases: ["https://center.tailf3bf7b.ts.net"], id: selfId0, inviteLink: text });
-            record("초대 링크 복사·서버 등록");
-          } else {
-            record("초대 링크 복사 실패: 복사값이 링크가 아님");
-          }
-        } catch (e) {
-          record(`초대 링크 복사 실패: ${e?.name || "읽기 오류"}`);
-        }
-        setTimeout(() => history.back(), 800);
-      }, 500);
-      return true;
-    }
+    // 연결 추가 창의 링크 복사와 파란 연결 링크 공유 버튼은 명시적 쌍 연결
+    // 명령 실행 안에서만 누른다. 초대 링크는 일회성이라 자동으로 복사해
+    // 서버 표에 등록하지 않는다.
     // 초대 링크가 없어도 연결 화면을 자동으로 열지 않는다.
     // 뒤로 가기를 해도 네트워크 화면으로 되돌아오는 원인이 된다.
     // 이미 전부 연결됐으면 초대 설정·검토 버튼도 누르지 않는다.
@@ -1784,7 +1815,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!analyzedAccept && (!card || !INVITE_CONTEXT_RE.test(card.text))) continue;
       const cardText = card?.text || clean(document.body?.innerText || "");
       // 등록 목록만 수락: 카드 글에 등록된 이름이 있어야 한다.
-      // 가족 인식은 서버에 등록된 초대 링크 목록으로 한다: 링크가 등록된 상대만 수락한다.
+      // 초대 링크는 일회성이라 등록해 두지 않으므로 이름·연결 기록으로만 가린다.
       const headingName = (clean(document.body?.innerText || "").match(/([가-힣A-Za-z ]+?)님과 연결/) || [])[1]?.trim();
       const counterpart = registeredDirectory.find((row) => String(row.id) !== String(selfId)
         && row.name === headingName)
@@ -1817,6 +1848,504 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     return false;
   }
+
+  // ---- 쌍 연결 명령 ----
+  // 초대 링크는 일회성이라 표에 등록해 두지 않는다. 한 쌍만 진행하고,
+  // 이미 연결된 쌍은 제외한다. 명령을 받은 창이 자기 초대 링크를 새로
+  // 복사해 상대방 창에 바로 던지고, 상대방 창이 그 링크를 열어 수락한다.
+  // 링크 값은 채팅·기록·저장소에 남기지 않으며, 실패하면 즉시 중단하고
+  // 같은 링크를 다시 시도하지 않는다.
+  // 연결 추가 창 형태는 확정된 다섯 단계를 그대로 따른다.
+  //   1 연결 추가 창에서 링크 복사 버튼만 누른다(Instagram·WhatsApp 금지).
+  //   2 "초대 링크가 복사되었습니다" 알림과 클립보드 muse.ai/p/ 형식을 확인한다.
+  //   3 복사한 링크를 상대방 창에 바로 던진다.
+  //   4 Esc 키를 눌러 네트워크 화면으로 나온다.
+  //   5 네트워크 화면에서 뒤로가기를 한 번 해 채팅 방으로 돌아온다.
+  // 파란 "연결 링크 공유" 버튼 형태는 한 번 누르면 바로 복사되므로
+  // 창을 기다리지 않고 곧바로 클립보드를 읽는다.
+  // 상대방 창 실행은 연결 요청 검토, 수락, 완료, 뒤로가기 한 번까지만 한다.
+  const PAIR_POLL_MS = 3000;
+  const PAIR_STATE_KEY = "museToolsPairCommandState";
+  const PAIR_LINK_RE = /^https:\/\/muse\.ai\/p\/[^\s]+$/;
+  let pairBusy = false;
+  let pairHandledCommandId = "";
+  let pairPollTimer = null;
+
+  // 자기 ID는 서버 등록 목록의 행 ID다. 방 주소 ID는 쓰지 않는다.
+  const pairSelfId = () => String(selfIdForInvite || "");
+  async function pairResolveSelfId() {
+    if (pairSelfId()) return pairSelfId();
+    await refreshRegisteredDirectory(true);
+    const avatarName = clean(document.querySelector("[data-hatch-avatar-interaction][aria-label]")?.getAttribute("aria-label") || "");
+    const mine = registeredDirectory.find((row) => row.name === avatarName
+      || String(row.name).replace(/사원$/, "") === avatarName.replace(/사원$/, ""));
+    if (mine) {
+      selfIdForInvite = String(mine.id);
+      safeStorageSet({ museToolsSelfId: selfIdForInvite, museToolsSelfName: avatarName });
+    }
+    return pairSelfId();
+  }
+  const pairSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const pairFail = (stage) => { const e = new Error(stage); e.pairStage = stage; return e; };
+  function pairSend(message) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (value) => { if (!done) { done = true; resolve(value || { ok: false }); } };
+      try {
+        const sent = chrome.runtime.sendMessage(message, finish);
+        if (sent && typeof sent.then === "function") sent.then(finish, () => finish({ ok: false }));
+      } catch { finish({ ok: false }); }
+      setTimeout(() => finish({ ok: false, reason: "timeout" }), 8000);
+    });
+  }
+  async function pairWaitFor(fn, timeoutMs) {
+    const end = Date.now() + timeoutMs;
+    for (;;) {
+      const value = fn();
+      if (value) return value;
+      if (Date.now() >= end) return null;
+      await pairSleep(Math.min(250, Math.max(0, end - Date.now())));
+    }
+  }
+  // 확인된 이름표와 정확히 같은 버튼만 찾는다. 이름표가 다른 버튼을
+  // 추측으로 누르지 않으며, Instagram·WhatsApp 버튼은 절대 누르지 않는다.
+  function pairExactButtons(labels, root) {
+    return findButtons(CLICKABLE).filter((button) => {
+      if (root && root !== document && !root.contains(button)) return false;
+      const names = [labelOf(button), clean(button.getAttribute?.("aria-label") || ""),
+        clean(button.title || "")];
+      if (names.some((name) => /instagram|whatsapp/i.test(name))) return false;
+      return names.some((name) => labels.includes(name));
+    });
+  }
+  function pairOneButton(labels, root) {
+    const candidates = pairExactButtons(labels, root);
+    return candidates.length === 1 ? candidates[0] : null;
+  }
+  function pairClick(button, summary) {
+    return Boolean(button) && clickOnce(button, summary);
+  }
+  // 링크 복사 버튼은 aria-label "링크 복사"로만 찾는다.
+  function pairCopyButton() {
+    const candidates = findButtons(CLICKABLE)
+      .filter((button) => clean(button.getAttribute?.("aria-label") || "") === "링크 복사");
+    return candidates.length === 1 ? candidates[0] : null;
+  }
+  // 연결 추가 창은 "일회성 연결 링크 공유" 글과 링크 복사 버튼이 함께 있는 곳이다.
+  function pairAddWindow() {
+    const button = pairCopyButton();
+    if (!button) return null;
+    let node = button.parentElement;
+    for (let depth = 0; node && depth < 10; depth += 1, node = node.parentElement) {
+      const text = clean(node.innerText || node.textContent || "");
+      if (text.includes("일회성 연결 링크 공유")) return node;
+    }
+    return null;
+  }
+  function pairCopyNoticeVisible() {
+    return [...document.querySelectorAll("[role='status'],[role='alert'],div,span,p")]
+      .filter((node) => !node.closest?.("#muse-tools-settings-panel,#muse-tools-settings-button,#muse-tools-usage-circle"))
+      .some((node) => {
+        const text = clean(node.innerText || node.textContent || "");
+        return text.length < 200 && text.includes("초대 링크가 복사되었습니다") && isVisible(node);
+      });
+  }
+  async function pairReadClipboard() {
+    try { return clean(await navigator.clipboard.readText()); } catch { return ""; }
+  }
+  // 복사 확인은 알림과 클립보드 muse.ai/p/ 형식 두 가지가 모두 있어야 한다.
+  // 누르기 전 클립보드와 같은 값이면 새로 복사된 링크로 보지 않는다.
+  async function pairConfirmCopy(watcher, baseline, immediate) {
+    let link = immediate || "";
+    const end = Date.now() + 8000;
+    for (;;) {
+      if (!PAIR_LINK_RE.test(link) || link === baseline) link = await pairReadClipboard();
+      if (PAIR_LINK_RE.test(link) && link !== baseline && watcher.seen) return link;
+      if (Date.now() >= end) return "";
+      await pairSleep(200);
+    }
+  }
+  // 4단계: Esc 키를 한 번 눌러 연결 추가 창을 닫고 네트워크 화면으로 나온다.
+  // 5단계: 네트워크 화면에서 뒤로가기를 한 번 해 채팅 방으로 돌아온다.
+  // [지시 #42] 실패 복귀도 같다: 연결 추가 창에서 실패하면 Esc 후 뒤로가기
+  // 한 번, 네트워크 화면에서 실패하면 뒤로가기 한 번으로 채팅에 복귀하고,
+  // 복귀를 확인한 뒤에만 실패를 보고한다. 성공·실패 모두 그 화면에 머물지
+  // 않는다. 각 키·버튼은 한 번만 누르고, 확인된 표시가 없으면 추측으로
+  // 다른 버튼을 누르지 않는다.
+  async function pairReturnToChat(ctx) {
+    if (ctx.returnedToChat) return;
+    if (pairAddWindow() || pairCopyButton()) {
+      ctx.enteredNetwork = true;
+      if (!ctx.escPressed) {
+        ctx.escPressed = true;
+        const target = document.activeElement && document.activeElement !== document.body
+          ? document.activeElement : document.body;
+        for (const type of ["keydown", "keyup"]) {
+          target.dispatchEvent(new KeyboardEvent(type, {
+            key: "Escape", code: "Escape", keyCode: 27, which: 27,
+            bubbles: true, cancelable: true
+          }));
+        }
+        record("쌍 연결: Esc로 네트워크 화면으로 나옴");
+      }
+      const closed = await pairWaitFor(
+        () => (pairAddWindow() || pairCopyButton() ? null : true), 5000);
+      if (!closed) throw pairFail("Esc 뒤에도 연결 추가 창이 닫히지 않음");
+    }
+    const onNetwork = ctx.enteredNetwork || /connections|network/.test(location.pathname);
+    if (!onNetwork && !pairOneButton(["뒤로가기", "뒤로 가기"])) {
+      ctx.returnedToChat = true; // 네트워크·연결 추가 화면 표시가 없으면 이미 채팅이다
+      return;
+    }
+    if (ctx.backClicked) { ctx.returnedToChat = true; return; }
+    const back = await pairWaitFor(() => pairOneButton(["뒤로가기", "뒤로 가기"]), 5000);
+    if (!back) throw pairFail("네트워크 화면에서 뒤로가기 버튼을 정확히 하나 찾지 못함");
+    if (!pairClick(back, "쌍 연결: 뒤로가기 한 번으로 채팅 방 복귀")) {
+      throw pairFail("뒤로가기 버튼을 누르지 못함");
+    }
+    ctx.backClicked = true;
+    const returned = await pairWaitFor(
+      () => (!back.isConnected || !isVisible(back) ? true : null), 5000);
+    if (!returned) throw pairFail("뒤로가기 뒤 채팅 방으로 돌아오지 않음");
+    ctx.enteredNetwork = false;
+    ctx.returnedToChat = true;
+  }
+  function pairCounterpart(cmd, selfId) {
+    const otherId = cmd.fromId === selfId ? cmd.toId : cmd.fromId;
+    return registeredDirectory.find((row) => String(row.id) === String(otherId)) || null;
+  }
+  function pairAlreadyConnected(cmd, selfId) {
+    const selfRow = registeredDirectory.find((row) => String(row.id) === String(selfId));
+    const other = pairCounterpart(cmd, selfId);
+    if (!selfRow || !other) return false;
+    return (selfRow.connections || []).map(String).includes(String(other.id))
+      || (other.connections || []).map(String).includes(String(selfId));
+  }
+  async function pairReportOk(cmd, selfId) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const res = await pairSend({ type: "muse-tools-pair-result-post",
+        commandId: cmd.commandId, id: selfId, ok: true });
+      if (res?.ok) return res;
+      await pairSleep(1000);
+    }
+    const e = pairFail("완료 보고를 서버에 전하지 못함");
+    e.pairUiDone = true; // 화면 실행은 끝났으므로 실패로 되돌려 보고하지 않는다
+    throw e;
+  }
+  // 검토·수락 버튼은 초대 맥락과 상대 이름이 함께 있을 때만 누른다.
+  function pairReviewButton(counterpart) {
+    const candidates = findButtons(CLICKABLE).filter((button) => {
+      const title = clean(button.title || button.getAttribute?.("aria-label") || "");
+      const analyzed = button.dataset?.pelClick === "chat_pairing_launcher_click"
+        || button.closest?.('[data-testid="hatch-pairing-launcher-card"]')
+        || button.dataset?.pairingAction === "invite";
+      if (title !== "연결 요청 검토" && labelOf(button) !== "연결 요청 검토") return false;
+      if (analyzed) return true;
+      const card = inviteCardOf(button);
+      return Boolean(card && counterpart?.name && card.text.includes(String(counterpart.name)));
+    });
+    return candidates.length === 1 ? candidates[0] : null;
+  }
+  function pairAcceptButton(counterpart) {
+    const candidates = findButtons(CLICKABLE).filter((button) => {
+      const marked = button.dataset?.pelClick === "settings_trusted_network_accept_invitation_click";
+      if (!marked && labelOf(button) !== "수락") return false;
+      if (INVITE_NEVER_RE.test(labelOf(button))) return false;
+      const card = inviteCardOf(button);
+      return Boolean(card && INVITE_CONTEXT_RE.test(card.text)
+        && counterpart?.name && card.text.includes(String(counterpart.name)));
+    });
+    return candidates.length === 1 ? candidates[0] : null;
+  }
+  function pairStepButton(labels, counterpart) {
+    const candidates = pairExactButtons(labels);
+    if (candidates.length === 1) return candidates[0];
+    const scoped = candidates.filter((button) => {
+      if (button.closest?.("[role='dialog'],[role='alertdialog']")) return true;
+      const card = inviteCardOf(button);
+      return Boolean(card && counterpart?.name && card.text.includes(String(counterpart.name)));
+    });
+    return scoped.length === 1 ? scoped[0] : null;
+  }
+  // 실행은 연결 요청 검토, 수락, 완료, 뒤로가기 한 번까지만 한다.
+  // 각 버튼은 한 번만 누르고, 찾지 못하면 즉시 중단한다.
+  async function pairAcceptSteps(cmd, counterpart, ctx) {
+    const saveCtx = () => {
+      if (!ctx.session) return;
+      try {
+        sessionStorage.setItem(PAIR_STATE_KEY, JSON.stringify({
+          commandId: cmd.commandId, fromId: cmd.fromId, toId: cmd.toId,
+          clicked: ctx.clicked, at: Date.now()
+        }));
+      } catch {}
+    };
+    if (!ctx.clicked.accept) {
+      const end = Date.now() + 60000;
+      let accepted = false;
+      while (Date.now() < end && !accepted) {
+        if (!ctx.clicked.review) {
+          const review = pairReviewButton(counterpart);
+          if (review) {
+            if (!pairClick(review, `쌍 연결: 연결 요청 검토 (${counterpart.name})`)) {
+              throw pairFail("연결 요청 검토 버튼을 누르지 못함");
+            }
+            ctx.clicked.review = true;
+            saveCtx();
+            await pairSleep(500);
+            continue;
+          }
+        }
+        const accept = pairAcceptButton(counterpart);
+        if (accept) {
+          if (!pairClick(accept, `쌍 연결: 수락 (${counterpart.name})`)) {
+            throw pairFail("수락 버튼을 누르지 못함");
+          }
+          ctx.clicked.accept = true;
+          saveCtx();
+          accepted = true;
+          break;
+        }
+        await pairSleep(250);
+      }
+      if (!accepted) throw pairFail("수락 버튼을 찾지 못함");
+    }
+    if (!ctx.clicked.done) {
+      const done = await pairWaitFor(() => pairStepButton(["완료"], counterpart), 60000);
+      if (!done) throw pairFail("완료 버튼을 찾지 못함");
+      if (!pairClick(done, `쌍 연결: 완료 (${counterpart.name})`)) {
+        throw pairFail("완료 버튼을 누르지 못함");
+      }
+      ctx.clicked.done = true;
+      saveCtx();
+    }
+    if (!ctx.clicked.back) {
+      const back = await pairWaitFor(
+        () => pairStepButton(["뒤로가기", "뒤로 가기"], counterpart), 30000);
+      if (!back) throw pairFail("뒤로가기 버튼을 찾지 못함");
+      if (!pairClick(back, `쌍 연결: 뒤로가기 한 번 (${counterpart.name})`)) {
+        throw pairFail("뒤로가기 버튼을 누르지 못함");
+      }
+      ctx.clicked.back = true;
+      saveCtx();
+    }
+  }
+  // 링크를 던진 창: 상대 수락 카드가 뜨면 검토·수락·완료·뒤로가기로 받고,
+  // 상대가 먼저 끝냈고 내 확인 카드가 없으면 그 상태로 완료 보고한다.
+  async function pairWaitCounterpartAcceptance(cmd, counterpart, selfId) {
+    const end = Date.now() + 240000;
+    let acceptorDoneAt = 0;
+    let nextPollAt = 0;
+    while (Date.now() < end) {
+      if (Date.now() >= nextPollAt) {
+        nextPollAt = Date.now() + PAIR_POLL_MS;
+        const res = await pairSend({ type: "muse-tools-pair-poll-get", id: selfId });
+        const current = res?.data?.command;
+        if (current?.commandId === cmd.commandId) {
+          if (current.state === "done") return;
+          if (current.state === "failed") throw pairFail("상대 창에서 쌍 연결 실패");
+          if ((current.doneBy || []).includes(cmd.toId) && !acceptorDoneAt) {
+            acceptorDoneAt = Date.now();
+          }
+        }
+      }
+      if (pairReviewButton(counterpart) || pairAcceptButton(counterpart)) {
+        await pairAcceptSteps(cmd, counterpart,
+          { session: false, clicked: { review: false, accept: false, done: false, back: false } });
+        await pairReportOk(cmd, selfId);
+        return;
+      }
+      if (acceptorDoneAt && Date.now() - acceptorDoneAt > 45000) {
+        record(`쌍 연결: 상대 수락 완료, 내 확인 카드 없음 (${counterpart.name})`);
+        await pairReportOk(cmd, selfId);
+        return;
+      }
+      await pairSleep(250);
+    }
+    throw pairFail("상대 수락을 기다리다 시간 초과");
+  }
+  async function pairRunInviter(cmd, counterpart, selfId) {
+    const ctx = { form: "", escPressed: false, backClicked: false,
+      enteredNetwork: false, returnedToChat: false };
+    try {
+      // 1단계 준비: 연결 추가 창이 열려 있으면 그 창에서, 파란 연결 링크
+      // 공유 버튼이 보이면 그 버튼으로, 아니면 연결 버튼을 눌러 창을 연다.
+      if (pairCopyButton() && pairAddWindow()) { ctx.form = "add-window"; ctx.enteredNetwork = true; }
+      else if (pairOneButton(["연결 링크 공유"])) ctx.form = "share-button";
+      else {
+        const connectButtons = pairExactButtons(["연결"]);
+        if (connectButtons.length !== 1) {
+          throw pairFail("연결 버튼을 정확히 하나 찾지 못함");
+        }
+        // 연결 버튼은 명시적 쌍 명령 실행 안에서만 누른다. 연결 화면을
+        // 자동으로 여는 동작은 되살리지 않는다.
+        ctx.enteredNetwork = true;
+        if (!pairClick(connectButtons[0], "쌍 연결: 연결 버튼")) {
+          throw pairFail("연결 버튼을 누르지 못함");
+        }
+        const opened = await pairWaitFor(
+          () => (pairCopyButton() && pairAddWindow() ? true : null), 8000);
+        if (!opened) throw pairFail("연결 추가 창이 열리지 않음");
+        ctx.form = "add-window";
+      }
+      // 누르기 전 알림이 남아 있으면 사라질 때까지 기다려 옛 알림과 구분한다.
+      const noticeClear = await pairWaitFor(
+        () => (pairCopyNoticeVisible() ? null : true), 8000);
+      if (!noticeClear) throw pairFail("이전 복사 알림이 사라지지 않음");
+      const baseline = await pairReadClipboard();
+      const watcher = { seen: false, timer: null };
+      watcher.timer = setInterval(() => {
+        if (pairCopyNoticeVisible()) watcher.seen = true;
+      }, 100);
+      let link = "";
+      try {
+        if (ctx.form === "add-window") {
+          // 1단계: 연결 추가 창에서 링크 복사 버튼만 누른다.
+          const copyButton = pairCopyButton();
+          if (!copyButton || !pairAddWindow()) {
+            throw pairFail("링크 복사 버튼을 정확히 하나 찾지 못함");
+          }
+          if (!pairClick(copyButton, "쌍 연결: 링크 복사")) {
+            throw pairFail("링크 복사 버튼을 누르지 못함");
+          }
+          // 2단계: 알림과 클립보드 형식을 확인한다.
+          link = await pairConfirmCopy(watcher, baseline, "");
+        } else {
+          const shareButton = pairOneButton(["연결 링크 공유"]);
+          if (!shareButton) throw pairFail("연결 링크 공유 버튼을 정확히 하나 찾지 못함");
+          if (!pairClick(shareButton, "쌍 연결: 연결 링크 공유")) {
+            throw pairFail("연결 링크 공유 버튼을 누르지 못함");
+          }
+          // 창을 기다리지 않고 곧바로 클립보드를 읽는다.
+          const immediate = await pairReadClipboard();
+          link = await pairConfirmCopy(watcher, baseline, immediate);
+        }
+      } finally {
+        clearInterval(watcher.timer);
+      }
+      if (!link) throw pairFail("복사 알림과 클립보드 형식을 확인하지 못함");
+      // 3단계: 복사한 링크를 상대방 창에 바로 던진다.
+      const thrown = await pairSend({ type: "muse-tools-pair-link-post",
+        commandId: cmd.commandId, fromId: selfId, link });
+      link = ""; // 링크 값은 던진 뒤 바로 버린다
+      if (!thrown?.ok) throw pairFail("복사한 링크를 상대방 창에 던지지 못함");
+      record(`쌍 연결: 새 초대 링크를 상대방 창에 던짐 (${counterpart.name})`);
+      // 4·5단계: Esc로 네트워크 화면으로 나와 뒤로가기 한 번으로 채팅 방 복귀.
+      // 공유 버튼 형태도 연결 추가 창·네트워크 화면에 있으면 같은 순서로 복귀한다.
+      await pairReturnToChat(ctx);
+      await pairWaitCounterpartAcceptance(cmd, counterpart, selfId);
+    } catch (e) {
+      // [지시 #42] 실패해도 그 화면에 머물지 않는다. 연결 추가 창이면
+      // Esc 후 뒤로가기 한 번, 네트워크 화면이면 뒤로가기 한 번으로
+      // 채팅에 복귀를 확인한 뒤에만 원래 실패를 보고한다.
+      if (!ctx.returnedToChat) {
+        try { await pairReturnToChat(ctx); }
+        catch (recoveryError) {
+          const stage = `${e?.pairStage || e?.message || "실패"} / 채팅 복귀 실패: ${recoveryError?.pairStage || recoveryError?.message || "원인 없음"}`;
+          const combined = pairFail(stage);
+          if (e?.pairUiDone) combined.pairUiDone = true;
+          throw combined;
+        }
+      }
+      throw e;
+    }
+  }
+  async function pairRunAcceptor(cmd, counterpart, selfId) {
+    let session = null;
+    try { session = JSON.parse(sessionStorage.getItem(PAIR_STATE_KEY) || "null"); } catch {}
+    const resumed = session?.commandId === cmd.commandId;
+    const ctx = { session: true,
+      clicked: resumed && session.clicked
+        ? { review: Boolean(session.clicked.review), accept: Boolean(session.clicked.accept),
+            done: Boolean(session.clicked.done), back: Boolean(session.clicked.back) }
+        : { review: false, accept: false, done: false, back: false } };
+    if (!resumed) {
+      // 링크가 던져질 때까지 기다린다. 한 쌍만 진행하므로 다른 초대 카드는 받지 않는다.
+      let current = cmd;
+      const end = Date.now() + 180000;
+      while (current.state === "commanded" && Date.now() < end) {
+        await pairSleep(2000);
+        const res = await pairSend({ type: "muse-tools-pair-poll-get", id: selfId });
+        if (res?.data?.command?.commandId === cmd.commandId) current = res.data.command;
+        if (current.state === "failed") throw pairFail("상대 창에서 쌍 연결 실패");
+        if (current.state === "done") return;
+      }
+      if (current.state !== "link-ready") {
+        throw pairFail("던져진 초대 링크를 받지 못함");
+      }
+      const consumed = await pairSend({ type: "muse-tools-pair-consume-post",
+        commandId: cmd.commandId, toId: selfId });
+      const link = String(consumed?.data?.link || "");
+      if (!consumed?.ok || !PAIR_LINK_RE.test(link)) {
+        throw pairFail("던져진 초대 링크를 열지 못함");
+      }
+      try {
+        sessionStorage.setItem(PAIR_STATE_KEY, JSON.stringify({
+          commandId: cmd.commandId, fromId: cmd.fromId, toId: cmd.toId,
+          clicked: ctx.clicked, at: Date.now()
+        }));
+      } catch {}
+      record(`쌍 연결: 던져진 초대 링크를 열어 수락 시작 (${counterpart.name})`);
+      location.assign(link); // 같은 창에서 열어 카드가 이 방에 표시되게 한다
+      // 전체 이동이면 이동 뒤 poll이 session 상태로 이어서 실행하고,
+      // 화면 안에서 바뀌면 이 실행이 그대로 검토·수락까지 이어간다.
+      await pairSleep(1500);
+      await pairAcceptSteps(cmd, counterpart, ctx);
+      try { sessionStorage.removeItem(PAIR_STATE_KEY); } catch {}
+      await pairReportOk(cmd, selfId);
+      return;
+    }
+    await pairAcceptSteps(cmd, counterpart, ctx);
+    try { sessionStorage.removeItem(PAIR_STATE_KEY); } catch {}
+    await pairReportOk(cmd, selfId);
+  }
+  async function pairPollOnce() {
+    if (pairBusy || !settingsLoaded || !inviteAutoAccept || globalPaused) return;
+    const selfId = await pairResolveSelfId();
+    if (!selfId) return;
+    const res = await pairSend({ type: "muse-tools-pair-poll-get", id: selfId });
+    const cmd = res?.data?.command;
+    if (!res?.ok || !cmd) return;
+    if (cmd.state === "done" || cmd.state === "failed") {
+      if (pairHandledCommandId !== cmd.commandId) {
+        pairHandledCommandId = cmd.commandId;
+        record(cmd.state === "done" ? "쌍 연결 완료" : `쌍 연결 실패: ${cmd.error || "원인 없음"}`);
+      }
+      try {
+        const session = JSON.parse(sessionStorage.getItem(PAIR_STATE_KEY) || "null");
+        if (session?.commandId === cmd.commandId) sessionStorage.removeItem(PAIR_STATE_KEY);
+      } catch {}
+      return;
+    }
+    if (pairHandledCommandId === cmd.commandId) return; // 같은 명령 재실행 금지
+    pairBusy = true;
+    pairHandledCommandId = cmd.commandId;
+    try {
+      await refreshRegisteredDirectory(true);
+      const counterpart = pairCounterpart(cmd, selfId);
+      if (!counterpart || !counterpart.name) throw pairFail("상대 등록 정보를 찾지 못함");
+      if (pairAlreadyConnected(cmd, selfId)) {
+        record(`쌍 연결: 이미 연결된 쌍이라 제외 (${counterpart.name})`);
+        await pairReportOk(cmd, selfId);
+        return;
+      }
+      if (cmd.fromId === selfId) await pairRunInviter(cmd, counterpart, selfId);
+      else if (cmd.toId === selfId) await pairRunAcceptor(cmd, counterpart, selfId);
+    } catch (e) {
+      const stage = e?.pairStage || e?.message || "알 수 없는 실패";
+      record(`쌍 연결 중단: ${stage}`);
+      if (!e?.pairUiDone) {
+        await pairSend({ type: "muse-tools-pair-result-post",
+          commandId: cmd.commandId, id: selfId, ok: false, error: stage });
+      }
+      try {
+        const session = JSON.parse(sessionStorage.getItem(PAIR_STATE_KEY) || "null");
+        if (session?.commandId === cmd.commandId) sessionStorage.removeItem(PAIR_STATE_KEY);
+      } catch {}
+    } finally {
+      pairBusy = false;
+    }
+  }
+
 
   function scanOptions() {
     const message = latestAssistantMessage();
@@ -1994,7 +2523,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.76",
+    version: "1.130.106",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -2005,6 +2534,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 예약 타이머·주기 검사 없이 화면 변화 감지 시 바로 검사한다.
   function scan() {
+    if (pairBusy) return; // 쌍 연결 실행 중에는 그 흐름만 버튼을 누른다
     // 승인 카드 감시는 자동 수락이 켜져 있을 때만 돈다. 꺼졌거나 일시정지면 접는다.
     // 설정을 아직 읽기 전에는 새로고침으로 넘어온 감시 상태를 지우지 않는다.
     if (settingsLoaded) {
@@ -2114,6 +2644,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       new MutationObserver(scan).observe(document.body, { childList: true, subtree: true, attributes: true });
     }
     scan();
+    if (!pairPollTimer) {
+      pairPollTimer = setInterval(pairPollOnce, PAIR_POLL_MS);
+      window.__museToolsRegisterCleanup?.(() => clearInterval(pairPollTimer));
+    }
+    pairPollOnce();
   });
 
   safeOnChanged((changes, area) => {
@@ -2398,26 +2933,13 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       // [연결 지시] 대상: 상대 초대 링크 열기 — 채팅에 넣지 않고 대상 창만 상대 링크를 현재 창에 띄운다.
       const connectCmd = content.match(/^\[연결 지시\]\s*(\S+):\s*(\S+)\s*초대 링크 열기/);
       if (connectCmd) {
-        // 같은 창의 여러 탭이 같은 링크를 반복해 열지 않게 먼저 찜한다.
+        // 초대 링크는 일회성이라 표에 등록해 두지 않는다. 옛 연결 지시는
+        // 등록된 링크를 열지 않고, 쌍 연결 명령으로만 진행한다.
         await safeStorageSet({ museToolsBroadcastClaim: { id: broadcastId, tab: broadcastTabId, at: Date.now() } });
         await new Promise((resolve) => setTimeout(resolve, 300));
         const claimCheck = await safeStorageGet({ museToolsBroadcastClaim: null });
         if (claimCheck?.museToolsBroadcastClaim?.tab !== broadcastTabId) return;
         await safeStorageSet({ museToolsBroadcastLastId: broadcastId });
-        // 만료 화면에서는 링크를 다시 열지 않는다.
-        if (/(만료|이미 사용|유효하지 않)/.test(clean(document.body?.innerText || ""))) return;
-        // 사원 목록은 다른 블록 안 변수라 여기서 못 쓴다. 서버에서
-        // 직접 받아 아바타 이름으로 내가 대상인지 확인한다.
-        const avatarName = clean(document.querySelector("[data-hatch-avatar-interaction][aria-label]")?.getAttribute("aria-label") || "");
-        const dirRes = await safeSendMessage({ type: "muse-tools-usage-names-get", bases: ["https://center.tailf3bf7b.ts.net"] });
-        const rows = Array.isArray(dirRes?.data?.usage) ? dirRes.data.usage : [];
-        const selfRow = rows.find((row) => String(row.name || "") === avatarName
-          || String(row.name || "").replace(/사원$/, "") === avatarName.replace(/사원$/, ""));
-        if (selfRow && String(selfRow.name || "") === connectCmd[1]) {
-          const counterpart = rows.find((row) => String(row.name || "") === connectCmd[2]);
-          const link = String(counterpart?.inviteLink || counterpart?.invite_link || "").trim();
-          if (/^https?:\/\//i.test(link)) location.href = link;
-        }
         return;
       }
       let text = content;
@@ -3183,11 +3705,9 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           const directory = entries.map(([id, row]) => ({
             id: String(id),
             name: String(row?.name || row?.label || ""),
-            hasInviteLink: Boolean(String(row?.inviteLink || row?.invite_link || "").trim()),
             connections: Array.isArray(row?.connections) ? row.connections.map(String) : [],
             invites: Array.isArray(row?.invites) ? row.invites.map(String) : []
           }));
-          const inviteLinkOf = new Map(entries.map(([id, row]) => [String(id), String(row?.inviteLink || row?.invite_link || "")]));
           safeStorageSet({ museToolsRegisteredDirectory: directory });
           const nameOf = (id) => directory.find((row) => row.id === String(id))?.name || String(id).slice(0, 8);
           const connectedPair = (a, b) => {
@@ -3219,7 +3739,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           const table = el("table", "width:100%;border-collapse:collapse;font-size:12px");
           table.id = "muse-tools-employee-table";
           const headRow = document.createElement("tr");
-          for (const text of ["순서", "ID", "이름", "사용량", "리셋", "초대 링크", "연결 상태"]) {
+          for (const text of ["순서", "ID", "이름", "사용량", "리셋", "연결 상태"]) {
             headRow.appendChild(el("th", "text-align:left;border-bottom:1px solid #444;padding:3px 4px;color:#bbb;white-space:nowrap", text));
           }
           table.appendChild(headRow);
@@ -3315,47 +3835,12 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
               });
               addr.appendChild(deleteRowButton);
             }
-            // 초대 링크: 설정 화면에 링크 글자를 표시하지 않는다. 등록 여부와 버튼만 보인다.
-            const inviteCell = el("td", "padding:3px 4px;white-space:nowrap");
-            const inviteLink = String(row?.inviteLink || row?.invite_link || "");
-            const alreadyConnected = !self && connectedPair(selfId, id);
-            {
-              // 여덟 행 전부 한 창에서 입력·수정·삭제할 수 있다. 링크 글자는 표시하지 않는다.
-              inviteCell.appendChild(el("span", "color:#bbb;margin-right:4px", inviteLink ? "등록됨" : "미등록"));
-              const editButton = smallButton(inviteLink ? "수정" : "등록");
-              editButton.dataset.museToolsInviteEdit = String(id);
-              editButton.addEventListener("click", async () => {
-                const entered = window.prompt("초대 링크를 입력하세요. 비우면 삭제됩니다.", "");
-                if (entered === null) return;
-                const next = entered.trim();
-                if (next && !/^https?:\/\//i.test(next)) { say("초대 링크는 http 주소여야 합니다."); return; }
-                const res = await safeSendMessage({ type: "muse-tools-invite-post", bases: [namesBase || usageBases()[0]], id, inviteLink: next });
-                say(res?.ok ? (next ? "초대 링크를 저장했습니다." : "초대 링크를 삭제했습니다.") : "초대 링크 저장에 실패했습니다.");
-                if (res?.ok) loadNames();
-              });
-              inviteCell.appendChild(editButton);
-              if (inviteLink) {
-                const deleteButton = smallButton("삭제");
-                deleteButton.dataset.museToolsInviteDelete = String(id);
-                deleteButton.addEventListener("click", async () => {
-                  const res = await safeSendMessage({ type: "muse-tools-invite-post", bases: [namesBase || usageBases()[0]], id, inviteLink: "" });
-                  say(res?.ok ? "초대 링크를 삭제했습니다." : "초대 링크 삭제에 실패했습니다.");
-                  if (res?.ok) loadNames();
-                });
-                inviteCell.appendChild(deleteButton);
-                if (!self && !alreadyConnected) {
-                  const connectButton = smallButton("연결");
-                  connectButton.title = "초대 링크 열기";
-                  connectButton.addEventListener("click", () => { location.href = inviteLink; });
-                  inviteCell.appendChild(connectButton);
-                }
-              }
-              if (!self && alreadyConnected) inviteCell.appendChild(el("span", "color:#9fd89f;margin-left:4px", "연결됨"));
-            }
             // 연결 상태: 숫자(연결 수/분모 자동)와 모든 가족 이름을 함께 보인다.
             // 이름 색: 초록=연결, 노랑=초대 중, 회색=미초대.
-            // 자기 행 이름만 누를 수 있다: 미초대·초대 중 이름은 수동 연결 시작(초대 링크 열기+서버 초대 기록),
-            // 연결된 이름은 확인 창 뒤 수동 해제(서버 연결 기록 삭제, 남은 쌍으로 복귀).
+            // 자기 행 이름만 누를 수 있다: 미초대 이름은 쌍 연결 명령을 보내고
+            // (상대 창이 새 초대 링크를 복사해 이 창에 던진다), 진행 중인 쌍은
+            // 한 쌍만 진행하므로 새 명령을 보내지 않으며, 연결된 이름은 확인 창
+            // 뒤 수동 해제(서버 연결 기록 삭제, 남은 쌍으로 복귀)한다.
             const others = directory.filter((item) => item.id !== String(id));
             const connectedCount = others.filter((item) => connectedPair(id, item.id)).length;
             const statusCell = el("td", "padding:3px 4px;white-space:normal;min-width:170px;font-weight:700");
@@ -3371,8 +3856,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
               nameNode.dataset.museToolsPairState = state;
               nameNode.dataset.museToolsPairId = item.id;
               nameNode.title = state === "connected" ? `${label} 연결됨` + (self ? " (눌러서 해제)" : "")
-                : state === "invited" ? `${label} 초대 중` + (self ? " (눌러서 초대 링크 다시 열기)" : "")
-                : `${label} 미초대` + (self ? " (눌러서 수동 연결 시작)" : "");
+                : state === "invited" ? `${label} 쌍 연결 진행 중`
+                : `${label} 미초대` + (self ? " (눌러서 쌍 연결 명령 보내기)" : "");
               if (self) {
                 nameNode.type = "button";
                 nameNode.addEventListener("click", async () => {
@@ -3383,18 +3868,19 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
                     if (res?.ok) loadNames();
                     return;
                   }
-                  const link = inviteLinkOf.get(item.id) || "";
-                  if (!link) { say(`${label} 초대 링크가 미등록이라 수동 연결을 시작할 수 없습니다.`); return; }
-                  location.href = link;
-                  const res = await safeSendMessage({ type: "muse-tools-invites-post", bases: [namesBase || usageBases()[0]], id: selfId, otherId: item.id, invited: true });
-                  say(res?.ok ? `${label} 수동 연결을 시작했습니다. 초대 중으로 표시합니다.` : "초대 기록 저장에 실패했습니다.");
+                  if (state === "invited") { say(`${label} 쌍 연결이 진행 중입니다. 한 쌍만 진행합니다.`); return; }
+                  const res = await safeSendMessage({ type: "muse-tools-pair-command-post",
+                    bases: [namesBase || usageBases()[0]], fromId: item.id, toId: selfId });
+                  say(res?.ok
+                    ? `${label} 창에 쌍 연결 명령을 보냈습니다. 새 초대 링크를 복사해 이 창에 던집니다.`
+                    : `쌍 연결 명령 실패: ${res?.error || res?.reason || "연결 실패"}`);
                   if (res?.ok) loadNames();
                 });
               }
               statusCell.appendChild(nameNode);
               if (index < others.length - 1) statusCell.appendChild(el("span", "color:#777", ", "));
             });
-            tr.append(orderCell, addr, nameCell, value, reset, inviteCell, statusCell);
+            tr.append(orderCell, addr, nameCell, value, reset, statusCell);
             table.appendChild(tr);
           }
           namesBox.replaceChildren(table);

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.124
-// @description  팀장 깨우기·사원 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.124 확장 프로그램 Tampermonkey판)
+// @version      1.130.125
+// @description  팀장 깨우기·사원 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.125 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -27,7 +27,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.124 Tampermonkey판
+ * muse-tools 1.130.125 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -72,7 +72,7 @@
     }
     return 0;
   };
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.124";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.125";
   const SCRIPT_VERSION = installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
   if (previousInstance
@@ -2681,7 +2681,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.124",
+    version: "1.130.125",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {

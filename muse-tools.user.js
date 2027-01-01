@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.118
-// @description  팀장 깨우기·사원 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.118 확장 프로그램 Tampermonkey판)
+// @version      1.130.122
+// @description  팀장 깨우기·사원 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.122 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.118 Tampermonkey판
+ * muse-tools 1.130.122 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -73,7 +73,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.118";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.122";
   // 핫 적용 때 새 코드에 직접 건네는 버전 값. 샌드박스 window와 페이지 window가
   // 갈리면 window.__museToolsHotVersion이 새 코드에 닿지 않으므로 이 값을 먼저 쓴다.
   const hotVersion = String((typeof __museToolsHotVersionValue !== "undefined"
@@ -2822,7 +2822,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.118",
+    version: "1.130.122",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {

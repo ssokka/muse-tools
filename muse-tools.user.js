@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.111
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.111 확장 프로그램 Tampermonkey판)
+// @version      1.130.113
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.113 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -23,13 +23,12 @@
 // @connect      100.90.0.1
 // @connect      center
 // @connect      center.tailf3bf7b.ts.net
-// @connect      *
 // @updateURL    https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/muse-tools.user.js
 // @downloadURL  https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/muse-tools.user.js
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.111 Tampermonkey판
+ * muse-tools 1.130.113 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -74,7 +73,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.111";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.113";
   // 핫 적용 때 새 코드에 직접 건네는 버전 값. 샌드박스 window와 페이지 window가
   // 갈리면 window.__museToolsHotVersion이 새 코드에 닿지 않으므로 이 값을 먼저 쓴다.
   const hotVersion = String((typeof __museToolsHotVersionValue !== "undefined"
@@ -297,21 +296,82 @@
   const alarms = new Map();
   const alarmListeners = new Set();
 
-  // ---- fetch: 다른 주소는 GM 요청으로 (혼합 콘텐츠·CORS 회피) ----
+  // ---- fetch: 서버 API·다른 주소는 GM 요청으로 (혼합 콘텐츠·CORS 회피) ----
+  // 지시 #107: 실제 코드 확인 결과 @grant none은 없고 GM_xmlhttpRequest와
+  // GM.xmlHttpRequest grant가 이미 있으며, 서버 API fetch 호출부는 이 최상위
+  // 스코프의 fetch 그림자를 거쳐 gmFetch로 간다(페이지 주입 안이 아니다).
   // GM.xmlHttpRequest는 Promise를 돌려주고 콜백을 안 부를 수 있으며,
   // 옛 GM_xmlhttpRequest는 콜백 방식이다. 둘 다 견디게 한곳에서 감싼다.
-  // 어느 쪽도 없으면 분명한 오류로 거절한다(조용히 실패하지 않는다).
+  // GM 함수가 없으면 일반 fetch로 대체하지 않고 GM_UNAVAILABLE로 거절한다.
   const gmCandidates = [
     (typeof GM !== "undefined" && typeof GM?.xmlHttpRequest === "function")
       ? (details) => GM.xmlHttpRequest(details) : null,
     typeof GM_xmlhttpRequest === "function" ? GM_xmlhttpRequest : null
   ].filter(Boolean);
   const gmRequest = gmCandidates[0] || null;
+  const gmKind = (status) => status === 0 ? "GM_STATUS_0"
+    : status === 401 ? "GM_HTTP_401"
+    : status === 409 ? "GM_HTTP_409"
+    : status >= 500 ? "GM_HTTP_5XX" : "GM_HTTP_" + status;
+  const gmErrorText = (kind, status, error, finalUrl) =>
+    `${kind} status=${status} error=${error || ""} finalUrl=${finalUrl || ""}`;
+  // 항목 3(검수 #112): 패널이 닫혀 있어도 오류가 보이게 항상 보이는 배너를
+  // 화면에 띄우고, 패널 오류 칸도 함께 갱신한다. 저장된 마지막 오류는
+  // 패널을 열 때 읽어 표시한다(openPanel).
+  const recordServerError = (text) => {
+    window.__museToolsLastServerError = text;
+    try {
+      const el = document.getElementById("muse-tools-panel-error");
+      if (el) el.textContent = "오류: " + text;
+      let banner = document.getElementById("muse-tools-server-error");
+      if (!banner) {
+        banner = document.createElement("div");
+        banner.id = "muse-tools-server-error";
+        banner.style.cssText = "position:fixed;left:76px;bottom:76px;z-index:2147483647;max-width:min(700px,calc(100vw - 92px));padding:8px 12px;border:1px solid #a33;border-radius:8px;background:rgba(60,10,10,.95);color:#fdd;font:12px/1.5 system-ui,sans-serif;word-break:break-all";
+        (document.body || document.documentElement).appendChild(banner);
+      }
+      banner.textContent = "오류: " + text;
+      banner.style.display = "";
+    } catch {}
+    try { storageSet({ museToolsLastServerError: text }); } catch {}
+  };
+  const clearServerError = () => {
+    window.__museToolsLastServerError = "";
+    try {
+      const banner = document.getElementById("muse-tools-server-error");
+      if (banner) banner.style.display = "none";
+      const el = document.getElementById("muse-tools-panel-error");
+      if (el) el.textContent = "";
+    } catch {}
+    try { storageSet({ museToolsLastServerError: "" }); } catch {}
+  };
+  // 항목 4(검수 #112): 응답 본문 JSON의 error를 꺼낸다. statusText만 쓰지 않는다.
+  const bodyErrorOf = (res) => {
+    try {
+      const text = res?.responseText ?? res?.response ?? "";
+      const data = typeof text === "string" && text ? JSON.parse(text) : null;
+      return String(data?.error || "");
+    } catch { return ""; }
+  };
+  const gmError = (kind, status, error, finalUrl) => {
+    const text = gmErrorText(kind, status, error, finalUrl);
+    recordServerError(text);
+    const e = new Error(text);
+    e.kind = kind; e.status = status; e.error = error || ""; e.finalUrl = finalUrl || "";
+    return e;
+  };
   const gmFetch = (url, init = {}) => new Promise((resolve, reject) => {
-    if (init.signal?.aborted) { reject(new DOMException("Aborted", "AbortError")); return; }
+    if (init.signal?.aborted) { reject(gmError("GM_TIMEOUT", 0, "시간 초과", url)); return; }
+    if (!gmCandidates.length) {
+      reject(gmError("GM_UNAVAILABLE", 0,
+        "GM.xmlHttpRequest/GM_xmlhttpRequest 없음 (GM=" + typeof GM
+        + ", GM.xmlHttpRequest=" + (typeof GM !== "undefined" ? typeof GM?.xmlHttpRequest : "없음")
+        + ", GM_xmlhttpRequest=" + typeof GM_xmlhttpRequest + ")", url));
+      return;
+    }
     let request;
     let settled = false;
-    const onAbort = () => { try { request?.abort?.(); } catch {} done(reject, new DOMException("Aborted", "AbortError")); };
+    const onAbort = () => { try { request?.abort?.(); } catch {} done(reject, gmError("GM_TIMEOUT", 0, "시간 초과", url)); };
     const done = (fn, value) => {
       if (settled) return;
       settled = true;
@@ -319,27 +379,34 @@
       fn(value);
     };
     if (init.signal) init.signal.addEventListener("abort", onAbort, { once: true });
-    const toResponse = (res) => ({
-      ok: res.status >= 200 && res.status < 300,
-      status: res.status,
-      statusText: res.statusText || "",
-      url: res.finalUrl || url,
-      text: async () => res.responseText ?? res.response ?? "",
-      json: async () => JSON.parse(res.responseText ?? res.response ?? "null")
-    });
-    const attempt = (index) => {
-      if (index >= gmCandidates.length) {
-        // GM 요청을 못 쓰는 창에서는 일반 fetch로 한 번 시도한다.
-        // 그래도 안 되면 어떤 GM 기능이 없는지 이유에 남긴다.
-        nativeFetch(url, init).then(
-          (res) => done(resolve, res),
-          (e) => done(reject, new Error(
-            "GM.xmlHttpRequest/GM_xmlhttpRequest 없음 (GM=" + typeof GM
-            + ", GM.xmlHttpRequest=" + (typeof GM !== "undefined" ? typeof GM?.xmlHttpRequest : "없음")
-            + ", GM_xmlhttpRequest=" + typeof GM_xmlhttpRequest
-            + ", 일반 fetch도 실패: " + (e?.message || e) + ")")));
+    const toResponse = (res) => {
+      const status = Number(res.status) || 0;
+      const finalUrl = res.finalUrl || url;
+      const bodyError = bodyErrorOf(res);
+      const errorText = status >= 200 && status < 300 ? ""
+        : gmErrorText(gmKind(status), status, bodyError || res.error || res.statusText || "", finalUrl);
+      if (errorText) recordServerError(errorText); else clearServerError();
+      return {
+        ok: status >= 200 && status < 300,
+        status,
+        statusText: res.statusText || "",
+        url: finalUrl,
+        finalUrl,
+        error: bodyError || res.error || "",
+        errorText,
+        text: async () => res.responseText ?? res.response ?? "",
+        json: async () => JSON.parse(res.responseText ?? res.response ?? "null")
+      };
+    };
+    const onLoad = (res) => {
+      const status = Number(res?.status) || 0;
+      if (status === 0) {
+        done(reject, gmError("GM_STATUS_0", 0, bodyErrorOf(res) || res?.error || res?.statusText || "", res?.finalUrl || url));
         return;
       }
+      done(resolve, toResponse(res));
+    };
+    const attempt = (index) => {
       try {
         request = gmCandidates[index]({
           method: init.method || "GET",
@@ -348,30 +415,45 @@
           data: init.body,
           responseType: "text",
           anonymous: false,
-          onload: (res) => done(resolve, toResponse(res)),
-          onerror: (res) => done(reject, new Error(res?.error || "네트워크 오류")),
-          ontimeout: () => done(reject, new Error("시간 초과"))
+          timeout: Number(init.timeout) || 30000,
+          onload: onLoad,
+          onerror: (res) => {
+            const status = Number(res?.status) || 0;
+            done(reject, gmError(gmKind(status), status, bodyErrorOf(res) || res?.error || "네트워크 오류", res?.finalUrl || url));
+          },
+          ontimeout: (res) => done(reject, gmError("GM_TIMEOUT",
+            Number(res?.status) || 0, bodyErrorOf(res) || res?.error || "시간 초과", res?.finalUrl || url))
         });
         // Promise 방식이면 콜백 대신 이쪽으로 결과가 온다.
         if (request && typeof request.then === "function") {
           request.then(
-            (res) => { if (res && typeof res === "object" && "status" in res) done(resolve, toResponse(res)); },
-            (e) => done(reject, e instanceof Error ? e : new Error(e?.error || "네트워크 오류"))
+            (res) => { if (res && typeof res === "object" && "status" in res) onLoad(res); },
+            (e) => {
+              const status = Number(e?.status) || 0;
+              done(reject, gmError(e?.kind || gmKind(status), status,
+                e?.error || e?.message || "네트워크 오류", e?.finalUrl || url));
+            }
           );
         }
       } catch (e) {
         // 요청이 나가기 전 동기 실패(함수 없음 등)면 다음 방식으로 한 번 더 시도한다.
         if (index + 1 < gmCandidates.length) attempt(index + 1);
-        else done(reject, e);
+        else done(reject, gmError("GM_UNAVAILABLE", 0, e?.message || String(e), url));
       }
     };
     attempt(0);
   });
+  // 서버 API(center·사용량·자동 업데이트 등 다른 주소)는 GM 래퍼로만 보낸다.
+  // 같은 주소(muse.ai) 호출만 쿠키 포함을 위해 브라우저 기본 fetch를 쓴다.
   const fetch = (input, init) => {
     const url = typeof input === "string" ? input : input?.url || "";
     let parsed = null;
     try { parsed = new URL(url, location.href); } catch {}
-    if (!parsed || parsed.origin === location.origin || /^(data|blob):/.test(parsed.protocol)) {
+    if (!parsed) {
+      // 주소 해석 실패도 fetch로 대체하지 않고 GM_UNAVAILABLE로 표시한다.
+      return Promise.reject(gmError("GM_UNAVAILABLE", 0, "주소 해석 실패", url));
+    }
+    if (parsed.origin === location.origin || /^(data|blob):/.test(parsed.protocol)) {
       return nativeFetch(input, init);
     }
     return gmFetch(parsed.href, init || {});
@@ -736,6 +818,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 // 자동 업데이트: 기본 켜짐. 토글이 켜진 경우에만 확인 주기(기본 15분)마다
 // ssokka/muse-tools 저장소 muse-tools.user.js 파일을 다시 받아 @version을
 // 지금 실행 중인 버전과 비교하고, 신규 버전이 높으면 새로고침 없이 적용한다.
+const startOrderDelayMs = async () => {
+  try {
+    const cfg = await chrome.storage.local.get({ museToolsSelfId: "" });
+    const selfId = String(cfg?.museToolsSelfId || "");
+    return (!selfId || selfId === "1") ? 0 : 30000;
+  } catch { return 0; }
+};
+window.__museToolsStartOrderDelayMs = startOrderDelayMs;
 async function ensureAutoUpdateCheck() {
   try {
     const cfg = await chrome.storage.local.get({ museToolsAutoUpdateCheckMinutes: AUTO_UPDATE_PERIOD_MINUTES });
@@ -831,7 +921,7 @@ keepMuseTabsActive();
 ensureSharedFolderCheck();
 ensureWakeCheck();
 ensureAutoUpdateCheck();
-checkAutoUpdate(); // 새로고침·창을 열 때도 바로 확인해 새 버전을 적용한다
+startOrderDelayMs().then((delay) => setTimeout(checkAutoUpdate, delay)); // 1번 창 먼저 확인
 setInterval(checkAutoUpdate, 30000); // 30초마다 확인해 여덟 창 모두 빨리 자동으로 업데이트한다
 refreshMusePagesOnVersionChange();
 
@@ -966,9 +1056,16 @@ async function retryAutoOffUsage(force = false) {
   if (ok) await chrome.storage.local.set({ museToolsUsageSendEnabled: true, museToolsUsageAutoOff: false, museToolsUsageFailCount: 0 });
   else await chrome.storage.local.set({ museToolsUsageLastRetryAt: Date.now() });
 }
+// 항목 5(검수 #112): 시작 확인·폴링은 1번 창이 먼저 하고 나머지 창은
+// 30초 뒤에 시작한다. 자기 ID가 저장 안 된 창은 1번 창일 수 있으므로
+// 지연으로 분류하지 않는다(아는 ID가 1번이 아닐 때만 늦춘다).
 // 시작할 때 자동 꺼짐(주황색)이 남아 있으면 재시도 간격을 기다리지 않고
 // 한 번 확인해, 토큰이 복구됐으면 바로 정상 표시로 되돌린다.
-setTimeout(() => { retryAutoOffUsage(true).catch(() => {}); }, 3000);
+// 토큰 재등록은 401 응답을 받은 창만 한다(attemptUsagePost·retryAutoOffUsage).
+setTimeout(async () => {
+  const delay = await startOrderDelayMs();
+  setTimeout(() => { retryAutoOffUsage(true).catch(() => {}); }, delay);
+}, 3000);
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== "muse-tools-usage-report") return false;
   // 전송이 끝난 뒤 응답해야 아이콘 클릭 직후 표를 읽을 때 새 값이 서버에 있다.
@@ -1000,9 +1097,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }),
         signal: controller.signal
       });
-      sendResponse({ ok: res.ok, status: res.status });
+      sendResponse({ ok: res.ok, status: res.status, error: res.error || "", finalUrl: res.finalUrl || res.url || "", errorText: res.errorText || "" });
     } catch (e) {
-      sendResponse({ ok: false, reason: e?.name === "AbortError" ? "timeout" : "connection" });
+      sendResponse({ ok: false, reason: e?.kind === "GM_TIMEOUT" || e?.name === "AbortError" ? "timeout" : "connection",
+        status: Number(e?.status) || 0, error: e?.error || e?.message || "", finalUrl: e?.finalUrl || "", errorText: e?.message || "" });
     } finally { clearTimeout(timer); }
   })();
   return true;
@@ -1031,9 +1129,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         : await fetch(base + path + (isDirect ? "?id=" + encodeURIComponent(String(message.id || "")) + "&after=" + encodeURIComponent(String(message.after || 0)) : ""), { method: "GET", cache: "no-store", headers: await windowTokenHeaders(), signal: controller.signal });
       let data = null;
       try { data = await res.json(); } catch {}
-      sendResponse({ ok: res.ok && data?.ok !== false, status: res.status, broadcast: data?.broadcast || null, direct: data?.direct || null });
+      sendResponse({ ok: res.ok && data?.ok !== false, status: res.status,
+        error: data?.error || res.error || "", finalUrl: res.finalUrl || res.url || "", errorText: res.errorText || "",
+        broadcast: data?.broadcast || null, direct: data?.direct || null });
     } catch (e) {
-      sendResponse({ ok: false, reason: e?.name === "AbortError" ? "timeout" : "connection", detail: e?.message || String(e) });
+      sendResponse({ ok: false, reason: e?.kind === "GM_TIMEOUT" || e?.name === "AbortError" ? "timeout" : "connection",
+        detail: e?.message || String(e), status: Number(e?.status) || 0,
+        error: e?.error || e?.message || "", finalUrl: e?.finalUrl || "", errorText: e?.message || "" });
     } finally { clearTimeout(timer); }
   })();
   return true;
@@ -1061,9 +1163,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       let data = null;
       try { data = await res.json(); } catch {}
       sendResponse({ ok: res.ok && data?.ok !== false, status: res.status,
-                     messages: data?.messages || null, last: data?.last ?? null });
+        error: data?.error || res.error || "", finalUrl: res.finalUrl || res.url || "", errorText: res.errorText || "",
+        messages: data?.messages || null, last: data?.last ?? null });
     } catch (e) {
-      sendResponse({ ok: false, reason: e?.name === "AbortError" ? "timeout" : "connection" });
+      sendResponse({ ok: false, reason: e?.kind === "GM_TIMEOUT" || e?.name === "AbortError" ? "timeout" : "connection",
+        status: Number(e?.status) || 0, error: e?.error || e?.message || "",
+        finalUrl: e?.finalUrl || "", errorText: e?.message || "" });
     } finally { clearTimeout(timer); }
   })();
   return true;
@@ -1362,7 +1467,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                       ? await fetch(base + "/order", { method: "POST", headers, body: JSON.stringify(message.orders && typeof message.orders === "object" ? { orders: message.orders } : { id: message.id || "", displayOrder: message.displayOrder ?? null }), signal: controller.signal })
                   : await fetch(base + "/names", { method: "POST", headers, body: JSON.stringify(message.names || {}), signal: controller.signal });
         } finally { clearTimeout(timer); }
-        if (!res.ok) { failReason = "http"; failDetail = `HTTP ${res.status} ${res.statusText || ""}`.trim(); continue; }
+        if (!res.ok) { failReason = "http"; failDetail = res.errorText || `HTTP ${res.status} ${res.error || res.statusText || ""} finalUrl=${res.finalUrl || res.url || ""}`.trim(); continue; }
         let data = null;
         if (message.type.endsWith("-get")) {
           const text = await res.text();
@@ -1382,8 +1487,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: true, base, data });
         return;
       } catch (e) {
-        if (e?.name === "AbortError") { failReason = "timeout"; failDetail = "5초 안에 응답 없음"; }
-        else { failReason = "connection"; failDetail = `${e?.name || "Error"}: ${e?.message || e}`; }
+        if (e?.kind === "GM_TIMEOUT" || e?.name === "AbortError") { failReason = "timeout"; failDetail = e?.message || "5초 안에 응답 없음"; }
+        else { failReason = "connection"; failDetail = e?.message || `${e?.name || "Error"}: ${e}`; }
       }
     }
     sendResponse({ ok: false, reason: failReason, detail: failDetail });
@@ -1439,11 +1544,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         // 서버가 답한 경우(거부 포함)는 다른 주소로 다시 보내지 않는다.
         // 같은 링크·같은 명령을 재시도하지 않기 위해서다.
         sendResponse({ ok: Boolean(res.ok && data?.ok), status: res.status,
-                       base, data, error: data?.error || "" });
+                       base, data, error: data?.error || res.error || "",
+                       finalUrl: res.finalUrl || res.url || "", errorText: res.errorText || "" });
         return;
       } catch (e) {
-        failReason = e?.name === "AbortError" ? "timeout" : "connection";
-        failDetail = `${e?.name || "Error"}: ${e?.message || e}`;
+        failReason = e?.kind === "GM_TIMEOUT" || e?.name === "AbortError" ? "timeout" : "connection";
+        failDetail = e?.message || `${e?.name || "Error"}: ${e}`;
       }
     }
     sendResponse({ ok: false, reason: failReason, detail: failDetail });
@@ -2569,7 +2675,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.111",
+    version: "1.130.113",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -3078,17 +3184,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         token = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
         await safeStorageSet({ museToolsMsgWindowToken: token, museToolsMsgRegistered: false });
       }
-      if (!cfg?.museToolsMsgRegistered) {
-        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
-        const tokenHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-        const reg = await safeSendMessage({ type: "muse-tools-msg-register", id: selfId, tokenHash });
-        if (!reg?.ok) {
-          // 같은 창의 다른 탭이 먼저 등록한 경우(409)는 이 탭에서 반복 시도하지 않는다.
-          if (reg?.status === 409) await safeStorageSet({ museToolsMsgRegistered: true });
-          return;
-        }
-        await safeStorageSet({ museToolsMsgRegistered: true });
-      }
+      // 항목 5(검수 #112): 시작 시 무조건 등록하지 않는다. 먼저 읽고,
+      // 401 응답을 받은 창만 토큰 해시를 재등록한다(아래 401 처리).
       let res = await safeSendMessage({ type: "muse-tools-msg-inbox", id: selfId, token });
       if (res?.status === 401) {
         // 등록 표시만 믿지 않는다. 해시를 다시 등록하고 한 번만 다시 읽는다.
@@ -3098,6 +3195,9 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         if (reg?.ok) {
           await safeStorageSet({ museToolsMsgRegistered: true });
           res = await safeSendMessage({ type: "muse-tools-msg-inbox", id: selfId, token });
+        } else if (reg?.status === 409) {
+          // 같은 창의 다른 탭이 먼저 등록한 경우(409)는 반복 시도하지 않는다.
+          await safeStorageSet({ museToolsMsgRegistered: true });
         } else {
           await safeStorageSet({ museToolsMsgRegistered: false });
         }
@@ -3144,11 +3244,23 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     if (!selfId) return;
     safeSendMessage({ type: "muse-tools-version-post", bases: ["https://center.tailf3bf7b.ts.net"], id: selfId, version: window.__museToolsTampermonkey?.version || "" });
   }
-  reportVersion();
-  setInterval(reportVersion, 15000);
   window.__museToolsPollBroadcast = pollBroadcast;
-  setTimeout(() => { pollBroadcast(); pollDirect(); pollMsg(); }, 2000);
-  setInterval(() => { pollBroadcast(); pollDirect(); pollMsg(); }, 5000);
+  // 항목 5(검수 #112): pollBroadcast·pollDirect·pollMsg와 버전 보고도
+  // 1번 창이 먼저 시작하고 나머지 창은 30초 뒤에 시작한다.
+  (async () => {
+    let delay = 0;
+    try {
+      const cfg = await safeStorageGet({ museToolsSelfId: "" });
+      const selfId = String(cfg?.museToolsSelfId || "");
+      delay = (!selfId || selfId === "1") ? 0 : 30000;
+    } catch {}
+    setTimeout(() => {
+      reportVersion();
+      setInterval(reportVersion, 15000);
+      setTimeout(() => { pollBroadcast(); pollDirect(); pollMsg(); }, 2000);
+      setInterval(() => { pollBroadcast(); pollDirect(); pollMsg(); }, 5000);
+    }, delay);
+  })();
 
   const gear = document.createElement("button");
   gear.type = "button";
@@ -3354,6 +3466,12 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     if (!cfg || typeof cfg !== "object") { if (panel === thisPanel) closePanel(); return; }
     if (panel !== thisPanel || !thisPanel.isConnected) return; // 기다리는 동안 닫혔으면 다시 열지 않는다
     const panelError = el("p", "color:#f99;font-size:12px", "");
+    // 항목 3(검수 #112): 패널이 닫힌 동안 저장된 마지막 오류를 열어 볼 때 표시한다.
+    try {
+      const saved = await safeStorageGet({ museToolsLastServerError: "" });
+      const lastError = String(window.__museToolsLastServerError || saved?.museToolsLastServerError || "");
+      if (lastError) panelError.textContent = "오류: " + lastError;
+    } catch {}
     panelError.id = "muse-tools-panel-error";
     window.__museToolsSafeSection = (fn) => { try { fn(); } catch (e) { window.__museToolsPanelError(e); } };
     panel.appendChild(panelError);

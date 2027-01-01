@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.109
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.109 확장 프로그램 Tampermonkey판)
+// @version      1.130.111
+// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.111 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -29,7 +29,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.109 Tampermonkey판
+ * muse-tools 1.130.111 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -74,8 +74,11 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.109";
-  const hotVersion = String(window.__museToolsHotVersion || "");
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.111";
+  // 핫 적용 때 새 코드에 직접 건네는 버전 값. 샌드박스 window와 페이지 window가
+  // 갈리면 window.__museToolsHotVersion이 새 코드에 닿지 않으므로 이 값을 먼저 쓴다.
+  const hotVersion = String((typeof __museToolsHotVersionValue !== "undefined"
+    ? __museToolsHotVersionValue : window.__museToolsHotVersion) || "");
   const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
   const previousVersion = previousInstance?.version || "";
@@ -425,54 +428,31 @@
     GM_addElement: typeof GM_addElement === "function" ? GM_addElement : undefined,
     GM_info: typeof GM_info !== "undefined" ? GM_info : undefined
   });
-  // GM 다리 앞부분과 새 코드를 하나의 함수 범위로 함께 감싼다. 앞부분의
-  // const 선언이 페이지 전역 어휘 범위에 남지 않으므로, 핫 적용을 여러 번
-  // 해도 전역 재선언 문법 오류가 나지 않는다.
-  const wrapHotApplyCode = (code) => [
-    "(() => {",
-    "const __gmBridge = window.__museToolsGmBridge || {};",
-    "delete window.__museToolsGmBridge;",
-    "const GM_getValue = __gmBridge.GM_getValue;",
-    "const GM_setValue = __gmBridge.GM_setValue;",
-    "const GM_deleteValue = __gmBridge.GM_deleteValue;",
-    "const GM_listValues = __gmBridge.GM_listValues;",
-    "const GM_addValueChangeListener = __gmBridge.GM_addValueChangeListener;",
-    "const GM_removeValueChangeListener = __gmBridge.GM_removeValueChangeListener;",
-    "const GM_xmlhttpRequest = __gmBridge.GM_xmlhttpRequest;",
-    "const GM = __gmBridge.GM;",
-    "const GM_registerMenuCommand = __gmBridge.GM_registerMenuCommand;",
-    "const GM_unregisterMenuCommand = __gmBridge.GM_unregisterMenuCommand;",
-    "const GM_addElement = __gmBridge.GM_addElement;",
-    "const GM_info = __gmBridge.GM_info;",
-    code,
-    "})();"
-  ].join("\n");
-  // script 태그를 넣는 순간에만 GM 다리를 걸고, 실행이 끝나면(문법 오류로
-  // 실행되지 않은 경우 포함) 바로 지운다. script 실행 중 난 오류(문법 오류
-  // 포함)는 window error로 잡아 돌려준다. 오류가 없으면 null이다.
-  const runScriptCode = (code) => {
-    const textContent = wrapHotApplyCode(code);
-    let scriptEl = null;
-    let capturedError = null;
-    const onScriptError = (event) => {
-      if (!capturedError) capturedError = event?.error || new Error(event?.message || "script 실행 오류");
-    };
-    window.addEventListener("error", onScriptError, true);
-    window.__museToolsGmBridge = buildGmBridge();
+  // 새 코드는 페이지 맥락(script 태그)이 아니라 이 샌드박스 맥락에서 실행한다.
+  // Tampermonkey 샌드박스 window에 건 GM 다리와 핫 버전은 페이지 맥락 script가
+  // 읽지 못해, 새 코드가 GM 저장소 없이 옛 버전으로 남고 창 토큰도 빈 값으로
+  // 나가 401이 반복됐다(지시 #74·#75). GM 기능과 핫 버전을 함수 인자로 직접
+  // 건네면 저장소·토큰·실행 버전이 모두 새 코드에 그대로 닿는다.
+  const runScriptCode = (code, version = "") => {
+    const bridge = buildGmBridge();
     try {
-      if (typeof GM_addElement === "function") {
-        scriptEl = GM_addElement("script", { textContent });
-      } else {
-        scriptEl = document.createElement("script");
-        scriptEl.textContent = textContent;
-        (document.head || document.documentElement).appendChild(scriptEl);
-      }
-    } finally {
-      delete window.__museToolsGmBridge;
-      window.removeEventListener("error", onScriptError, true);
-      try { scriptEl?.remove?.(); } catch {}
+      const runner = new Function(
+        "GM_getValue", "GM_setValue", "GM_deleteValue", "GM_listValues",
+        "GM_addValueChangeListener", "GM_removeValueChangeListener",
+        "GM_xmlhttpRequest", "GM", "GM_registerMenuCommand",
+        "GM_unregisterMenuCommand", "GM_addElement", "GM_info",
+        "__museToolsHotVersionValue", code);
+      runner(
+        bridge.GM_getValue, bridge.GM_setValue, bridge.GM_deleteValue,
+        bridge.GM_listValues, bridge.GM_addValueChangeListener,
+        bridge.GM_removeValueChangeListener, bridge.GM_xmlhttpRequest,
+        bridge.GM, bridge.GM_registerMenuCommand,
+        bridge.GM_unregisterMenuCommand, bridge.GM_addElement,
+        bridge.GM_info, version || window.__museToolsHotVersion || "");
+      return null;
+    } catch (e) {
+      return e;
     }
-    return capturedError;
   };
   const hotApply = async (prefetchedCode = "", prefetchedVersion = "") => {
     if (hotApplyingVersion || tornDown) return false;
@@ -497,7 +477,7 @@
       // 실패 이유로 기록한다.
       let runError = null;
       try {
-        runError = runScriptCode(code);
+        runError = runScriptCode(code, version);
       } catch (e) {
         runError = e;
       }
@@ -525,7 +505,7 @@
           window.__museToolsHotVersion = installedVersion;
           if (ownSource && ownSource !== code) {
             window.__museToolsHotForce = true;
-            try { runScriptCode(ownSource); } catch {}
+            try { runScriptCode(ownSource, installedVersion); } catch {}
           }
         }
         return false;
@@ -886,14 +866,38 @@ async function windowTokenHeaders(extra = {}) {
   } catch { return { ...extra, "X-Muse-Token": "" }; }
 }
 const isPersonId = (v) => /^(?:[0-9]{1,3}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(String(v || "").trim());
-async function attemptUsagePost(base, item) {
-  if (!isPersonId(item?.selfId)) return true; // 사람 ID가 아니면 이름 없는 새 행을 만들지 않게 버린다
+// 창 토큰 해시를 서버에 다시 등록한다. 서버에 등록이 없으면 새로 등록되고,
+// 같은 해시면 그대로 확인되며, 다른 해시가 이미 있으면 409로 거부돼
+// 남의 토큰을 덮지 않는다(보안 유지). 토큰 값은 이 창 밖으로 나가지 않는다.
+async function reregisterWindowToken(base) {
   try {
-    const res = await fetch(base + "/usage", { method: "POST", headers: await windowTokenHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ id: item.selfId || "", value: item.usage, at: item.readAt, resetsAt: item.resetsAt || null }) });
+    const cfg = await chrome.storage.local.get({ museToolsSelfId: "", museToolsMsgWindowToken: "" });
+    const selfId = String(cfg?.museToolsSelfId || "");
+    const token = String(cfg?.museToolsMsgWindowToken || "");
+    if (!selfId || !token) return false;
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+    const tokenHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const res = await fetch(base + "/msg/register-window", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: selfId, tokenHash })
+    });
+    if (res.ok) await chrome.storage.local.set({ museToolsMsgRegistered: true });
     return res.ok;
   } catch { return false; }
 }
-async function sendUsageReport(report) {
+async function attemptUsagePost(base, item) {
+  if (!isPersonId(item?.selfId)) return true; // 사람 ID가 아니면 이름 없는 새 행을 만들지 않게 버린다
+  const body = JSON.stringify({ id: item.selfId || "", value: item.usage, at: item.readAt, resetsAt: item.resetsAt || null });
+  try {
+    let res = await fetch(base + "/usage", { method: "POST", headers: await windowTokenHeaders({ "Content-Type": "application/json" }), body });
+    // 401이면 등록이 어긋난 상태일 수 있어 해시를 다시 등록하고 한 번만 재시도한다.
+    if (res.status === 401 && await reregisterWindowToken(base)) {
+      res = await fetch(base + "/usage", { method: "POST", headers: await windowTokenHeaders({ "Content-Type": "application/json" }), body });
+    }
+    return res.ok;
+  } catch { return false; }
+}
+async function sendUsageReport(report, force = false) {
   const cfg = await chrome.storage.local.get({ museToolsUsageSendEnabled: true, museToolsUsageServer: "", museToolsUsagePending: [], museToolsUsageFailLimit: 3, museToolsUsageRetryMinutes: 30, museToolsUsageFailCount: 0, museToolsUsageAutoOff: false, museToolsUsageAutoOffAt: 0, museToolsUsageLastRetryAt: 0, museToolsSelfId: "" });
   const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
   const failLimit = Math.max(1, Number(cfg.museToolsUsageFailLimit) || 3);
@@ -905,11 +909,12 @@ async function sendUsageReport(report) {
   if (!cfg.museToolsUsageSendEnabled) {
     if (!cfg.museToolsUsageAutoOff) return;
     const last = Math.max(Number(cfg.museToolsUsageAutoOffAt) || 0, Number(cfg.museToolsUsageLastRetryAt) || 0);
-    if (Date.now() - last < retryMs) {
+    // 시작 강제 확인(force)은 재시도 간격 검사를 우회한다. 일반 전송은 간격을 지킨다.
+    if (!force && Date.now() - last < retryMs) {
       await chrome.storage.local.set({ museToolsUsagePending: queue.slice(-20) });
       return;
     }
-    if (!queue.length) return;
+    if (!queue.length) { await retryAutoOffUsage(true); return; }
     const ok = await attemptUsagePost(base, queue[0]);
     if (!ok) {
       await chrome.storage.local.set({ museToolsUsagePending: queue.slice(-20), museToolsUsageLastRetryAt: Date.now(), museToolsUsageSendEnabled: false, museToolsUsageAutoOff: true });
@@ -938,19 +943,32 @@ async function sendUsageReport(report) {
     ...(autoOff ? { museToolsUsageSendEnabled: false, museToolsUsageAutoOff: true, museToolsUsageAutoOffAt: Date.now() } : {})
   });
 }
-async function retryAutoOffUsage() {
-  const cfg = await chrome.storage.local.get({ museToolsUsageSendEnabled: true, museToolsUsageServer: "", museToolsUsagePending: [], museToolsUsageRetryMinutes: 30, museToolsUsageAutoOff: false, museToolsUsageAutoOffAt: 0, museToolsUsageLastRetryAt: 0 });
+async function retryAutoOffUsage(force = false) {
+  const cfg = await chrome.storage.local.get({ museToolsUsageSendEnabled: true, museToolsUsageServer: "", museToolsUsagePending: [], museToolsUsageRetryMinutes: 30, museToolsUsageAutoOff: false, museToolsUsageAutoOffAt: 0, museToolsUsageLastRetryAt: 0, museToolsSelfId: "" });
   if (cfg.museToolsUsageSendEnabled || !cfg.museToolsUsageAutoOff) return;
   const retryMs = Math.max(1, Number(cfg.museToolsUsageRetryMinutes) || 30) * 60000;
   const last = Math.max(Number(cfg.museToolsUsageAutoOffAt) || 0, Number(cfg.museToolsUsageLastRetryAt) || 0);
-  if (Date.now() - last < retryMs) return;
-  if ((cfg.museToolsUsagePending || []).length) { await sendUsageReport(null); return; }
+  if (!force && Date.now() - last < retryMs) return;
+  // 대기분이 있으면 강제 여부를 그대로 넘겨, 시작 강제 확인이
+  // sendUsageReport 재시도 간격 검사에 다시 막히지 않게 한다.
+  const hasPending = (cfg.museToolsUsagePending || [])
+    .some((item) => isPersonId(item?.selfId) && item.selfId === cfg.museToolsSelfId);
+  if (hasPending) { await sendUsageReport(null, force); return; }
   const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
   let ok = false;
-  try { const r = await fetch(base + "/usage", { method: "GET", headers: await windowTokenHeaders() }); ok = r.ok; } catch {}
+  try {
+    let r = await fetch(base + "/usage", { method: "GET", headers: await windowTokenHeaders() });
+    if (r.status === 401 && await reregisterWindowToken(base)) {
+      r = await fetch(base + "/usage", { method: "GET", headers: await windowTokenHeaders() });
+    }
+    ok = r.ok;
+  } catch {}
   if (ok) await chrome.storage.local.set({ museToolsUsageSendEnabled: true, museToolsUsageAutoOff: false, museToolsUsageFailCount: 0 });
   else await chrome.storage.local.set({ museToolsUsageLastRetryAt: Date.now() });
 }
+// 시작할 때 자동 꺼짐(주황색)이 남아 있으면 재시도 간격을 기다리지 않고
+// 한 번 확인해, 토큰이 복구됐으면 바로 정상 표시로 되돌린다.
+setTimeout(() => { retryAutoOffUsage(true).catch(() => {}); }, 3000);
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== "muse-tools-usage-report") return false;
   // 전송이 끝난 뒤 응답해야 아이콘 클릭 직후 표를 읽을 때 새 값이 서버에 있다.
@@ -2551,7 +2569,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.109",
+    version: "1.130.111",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -3071,7 +3089,19 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         }
         await safeStorageSet({ museToolsMsgRegistered: true });
       }
-      const res = await safeSendMessage({ type: "muse-tools-msg-inbox", id: selfId, token });
+      let res = await safeSendMessage({ type: "muse-tools-msg-inbox", id: selfId, token });
+      if (res?.status === 401) {
+        // 등록 표시만 믿지 않는다. 해시를 다시 등록하고 한 번만 다시 읽는다.
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+        const tokenHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+        const reg = await safeSendMessage({ type: "muse-tools-msg-register", id: selfId, tokenHash });
+        if (reg?.ok) {
+          await safeStorageSet({ museToolsMsgRegistered: true });
+          res = await safeSendMessage({ type: "muse-tools-msg-inbox", id: selfId, token });
+        } else {
+          await safeStorageSet({ museToolsMsgRegistered: false });
+        }
+      }
       const msg = res?.ok && Array.isArray(res.messages) ? res.messages[0] : null;
       if (!msg) return;
       const input = findChatInput();

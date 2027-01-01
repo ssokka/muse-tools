@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.122
-// @description  팀장 깨우기·사원 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.122 확장 프로그램 Tampermonkey판)
+// @version      1.130.124
+// @description  팀장 깨우기·사원 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.124 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -17,7 +17,6 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand
 // @grant        GM_info
-// @grant        GM_addElement
 // @connect      muse.ai
 // @connect      raw.githubusercontent.com
 // @connect      100.90.0.1
@@ -28,7 +27,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.122 Tampermonkey판
+ * muse-tools 1.130.124 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -48,8 +47,10 @@
  * - 같은 주소(muse.ai) fetch  -> 브라우저 기본 fetch 그대로 (쿠키 포함 사용량 읽기 유지)
  * - 자동 업데이트               -> Tampermonkey @updateURL/@downloadURL (GitHub 원본 주소)
  *                                  + 확장본의 토글·주기·현재/신규/확인 표시도 그대로 유지
- *                                  + 새 버전이 있으면 GitHub 원본 muse-tools.user.js를 받아
- *                                    새로고침 없이 기존 화면·타이머·관찰자를 정리하고 바로 적용
+ *                                  + 새 버전이 있으면 창을 새로고침해 Tampermonkey가
+ *                                    설치된 새 버전을 읽게 한다(입력창 글은 사라질 수 있음).
+ *                                    Tampermonkey 자체 업데이트 주기에 따라 새로고침만으로
+ *                                    새 코드가 보장되지는 않는다.
  */
 (() => {
   "use strict";
@@ -71,24 +72,11 @@
     }
     return 0;
   };
-  // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
-  // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.122";
-  // 핫 적용 때 새 코드에 직접 건네는 버전 값. 샌드박스 window와 페이지 window가
-  // 갈리면 window.__museToolsHotVersion이 새 코드에 닿지 않으므로 이 값을 먼저 쓴다.
-  const hotVersion = String((typeof __museToolsHotVersionValue !== "undefined"
-    ? __museToolsHotVersionValue : window.__museToolsHotVersion) || "");
-  const SCRIPT_VERSION = compareScriptVersions(hotVersion, installedVersion) > 0 ? hotVersion : installedVersion;
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.124";
+  const SCRIPT_VERSION = installedVersion;
   const previousInstance = window.__museToolsTampermonkey;
-  const previousVersion = previousInstance?.version || "";
-  // 옛 인스턴스보다 높은 버전으로 시작했으면 자동 업데이트로 적용된 새 인스턴스다.
-  // 성공 기록은 옛 인스턴스가 아니라 이 새 인스턴스가 남긴다(아래 recordHotSuccess).
-  // 옛 인스턴스가 뒤늦게 쓰면 새 인스턴스 메모리의 기록 배열에 덮여 사라지기 때문이다.
-  const hotAppliedFromPrevious = Boolean(previousInstance)
-    && compareScriptVersions(SCRIPT_VERSION, previousVersion) > 0;
-  if (previousInstance && !window.__museToolsHotForce
+  if (previousInstance
       && compareScriptVersions(SCRIPT_VERSION, previousInstance.version || SCRIPT_VERSION) <= 0) return;
-  window.__museToolsHotForce = false;
   // 아이콘 소유권 토큰: 톱니·동그라미·구분선에 소유 인스턴스와 버전을 찍어
   // 옛·새 인스턴스가 서로 지우고 다시 넣는 싸움을 끝낸다. 새 버전이 이기고,
   // 같은 버전이면 토큰이 큰 쪽이 이기며, 진 쪽은 아이콘 배치를 중단한다.
@@ -105,14 +93,13 @@
     return el;
   };
   window.__museToolsClaimIcon = claimIcon;
-  // 새 코드가 실행을 시작하면 옛 인스턴스를 먼저 정리한다. 중복 실행 방지:
-  // 같은 버전·낮은 버전은 위에서 돌아가고, 적용 중 표시는 hotApply가 관리한다.
+  // 새 인스턴스가 실행을 시작하면 옛 인스턴스를 먼저 정리한다. 중복 실행 방지:
+  // 같은 버전·낮은 버전은 위에서 돌아간다.
   try { previousInstance?.teardown?.(); } catch {}
 
   const nativeFetch = window.fetch.bind(window);
-  const ownSource = (typeof GM_info !== "undefined" && GM_info?.scriptSource) || "";
 
-  // ---- 핫 적용 정리 등록부 ----
+  // ---- 인스턴스 정리 등록부 ----
   // 이 인스턴스가 만든 타이머·관찰자·전역 리스너·메뉴·저장소 감시를 모아 두었다가
   // 새 버전 적용 때 한 번에 정리한다. 화면 요소는 muse-tools- 접두 id로 지운다.
   const cleanups = [];
@@ -186,11 +173,8 @@
     if (window.__museToolsTampermonkey?.version === SCRIPT_VERSION) delete window.__museToolsTampermonkey;
     if (window.__museToolsRegisterCleanup) delete window.__museToolsRegisterCleanup;
     if (window.__museToolsClaimIcon === claimIcon) delete window.__museToolsClaimIcon;
-    if (window.__museToolsHotApply?.version === SCRIPT_VERSION) delete window.__museToolsHotApply;
   };
   window.__museToolsTampermonkey = { version: SCRIPT_VERSION, teardown: teardownInstance };
-  // GM 기능 다리는 window에 상시 걸어 두지 않는다. 새 버전 적용 순간에만
-  // runScriptCode가 걸고, 새 코드 앞부분이 받아 간 직후 지운다(아래 참조).
 
   // ---- 저장소 (chrome.storage.local) ----
   const changeListeners = new Set();
@@ -460,148 +444,46 @@
   };
 
 
-  // ---- 새 버전 새로고침 없이 적용 ----
-  // 자동 업데이트 확인에서 신규 버전이 높으면 GitHub 원본 muse-tools.user.js를 받아
-  // 버전을 확인한 뒤 GM_addElement script 태그로 실행한다. 문법 오류가 있으면
-  // script 태그 자체가 실행되지 않아 옛 인스턴스가 그대로 남고, 그 실패 이유를
-  // 최근 기록에 남긴다. 새 코드가 시작하면서 옛 인스턴스의
-  // 화면·타이머·관찰자·리스너를 정리하므로 새로고침 없이 바로 적용된다.
-  // 받기·검사·실행이 실패하면 기존 인스턴스를 그대로 두고, 실행 도중 실패하면
-  // 설치된 원본(GM_info.scriptSource)이 있을 때 그것으로 되돌린다.
-  const HOT_UPDATE_URL = "https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/muse-tools.user.js";
-  let hotApplyingVersion = "";
-  // 자동 업데이트 실패 이유는 최근 기록(승인 기록)에 남긴다. 같은 이유 연속 중복은 한 번만.
-  const recordHotFailure = async (reason) => {
+  // ---- 자동 업데이트: 새 버전 감지 시 창 새로고침 ----
+  // 핫 적용(새 코드를 페이지/샌드박스에서 실행)은 하지 않는다. 새 버전이
+  // 높으면 location.reload()로 창을 새로고침해 Tampermonkey가 설치된 새
+  // 버전을 읽게 한다. 단 Tampermonkey 스크립트 자체 업데이트는
+  // @updateURL/@downloadURL 확인 주기에 달려 있어, 새로고침만으로 새 코드
+  // 실행이 보장되지 않는다. 같은 신규 버전으로 새로고침한 뒤에는
+  // 15분 동안 다시 새로고침하지 않는다(1분 주기 반복 방지). 15분이 지나도
+  // 옛 버전이면 그때 한 번 더 새로고침한다 — 그 사이 Tampermonkey 설치가
+  // 끝났으면 새 버전이 읽히고, 안 끝났어도 15분에 한 번으로 제한된다.
+  // 저장소 읽기/쓰기가 실패하면 표지를 남길 수 없어 새로고침하지 않는다
+  // (표지 없이 새로고침하면 1분마다 반복될 수 있다). 다음 확인 주기에
+  // 저장소가 되면 그때 새로고침한다.
+  // 입력창 글은 새로고침으로 사라질 수 있다(대표님 확인).
+  const UPDATE_RELOAD_COOLDOWN_MS = 15 * 60 * 1000;
+  const reloadForUpdate = async (version) => {
     try {
-      const text = `자동 업데이트 실패: ${reason}`;
-      const cfg = await storageGet({ museToolsApprovalHistory: [] });
+      const cfg = await storageGet({ museToolsUpdateReloadFor: "", museToolsApprovalHistory: [] });
+      const mark = cfg.museToolsUpdateReloadFor;
+      const markedVersion = typeof mark === "string" ? mark : String(mark?.version || "");
+      const markedAt = typeof mark === "string" ? 0 : Number(mark?.at) || 0;
+      if (markedVersion === version && Date.now() - markedAt < UPDATE_RELOAD_COOLDOWN_MS) return false;
+      const text = `자동 업데이트: ${version} 감지, 창 새로고침`;
       const history = cfg.museToolsApprovalHistory || [];
-      if (history[history.length - 1]?.text === text) return;
-      await storageSet({ museToolsApprovalHistory: [...history, { at: Date.now(), text }].slice(-50) });
-    } catch {}
+      await storageSet({
+        museToolsUpdateReloadFor: { version, at: Date.now() },
+        museToolsApprovalHistory: history[history.length - 1]?.text === text
+          ? history : [...history, { at: Date.now(), text }].slice(-50)
+      });
+      // storageGet/Set은 GM 오류를 삼키므로 표지를 되읽어 실제로 저장됐는지
+      // 확인한다. 안 읽히면 새로고침하지 않는다.
+      const back = await storageGet({ museToolsUpdateReloadFor: "" });
+      const saved = back.museToolsUpdateReloadFor;
+      if (!saved || typeof saved !== "object" || String(saved.version || "") !== version
+          || !(Number(saved.at) > 0)) return false;
+    } catch { return false; }
+    try { location.reload(); } catch { return false; }
+    return true;
   };
-  // 자동 업데이트 성공 기록은 적용된 새 인스턴스가 시작할 때 직접 남긴다.
-  // 저장소를 그때그때 읽어 덧붙이고, storageSet의 변경 알림으로 이 인스턴스의
-  // 메모리 기록 배열도 함께 갱신되므로 뒤 기록에 덮여 사라지지 않는다.
-  const recordHotSuccess = async () => {
-    try {
-      const text = `자동 업데이트 적용: ${SCRIPT_VERSION}`;
-      const cfg = await storageGet({ museToolsApprovalHistory: [] });
-      const history = cfg.museToolsApprovalHistory || [];
-      if (history[history.length - 1]?.text === text) return;
-      await storageSet({ museToolsApprovalHistory: [...history, { at: Date.now(), text }].slice(-50) });
-    } catch {}
-  };
-  if (hotAppliedFromPrevious) recordHotSuccess();
-  // 적용은 GM_addElement script 태그로 한다. 새 코드는 페이지 맥락이라 GM_*를
-  // 직접 받지 못하므로, 적용 순간에만 window에 GM 다리를 걸어 새 코드 앞부분이
-  // 받아 선언하게 하고, 받아 간 직후 다리를 지운다. 상시 노출은 하지 않는다.
-  const buildGmBridge = () => ({
-    GM_getValue: typeof GM_getValue === "function" ? GM_getValue : undefined,
-    GM_setValue: typeof GM_setValue === "function" ? GM_setValue : undefined,
-    GM_deleteValue: typeof GM_deleteValue === "function" ? GM_deleteValue : undefined,
-    GM_listValues: typeof GM_listValues === "function" ? GM_listValues : undefined,
-    GM_addValueChangeListener: typeof GM_addValueChangeListener === "function" ? GM_addValueChangeListener : undefined,
-    GM_removeValueChangeListener: typeof GM_removeValueChangeListener === "function" ? GM_removeValueChangeListener : undefined,
-    GM_xmlhttpRequest: typeof GM_xmlhttpRequest === "function" ? GM_xmlhttpRequest : (gmRequest || undefined),
-    GM: typeof GM !== "undefined" ? GM : undefined,
-    GM_registerMenuCommand: typeof GM_registerMenuCommand === "function" ? GM_registerMenuCommand : undefined,
-    GM_unregisterMenuCommand: typeof GM_unregisterMenuCommand === "function" ? GM_unregisterMenuCommand : undefined,
-    GM_addElement: typeof GM_addElement === "function" ? GM_addElement : undefined,
-    GM_info: typeof GM_info !== "undefined" ? GM_info : undefined
-  });
-  // 새 코드는 페이지 맥락(script 태그)이 아니라 이 샌드박스 맥락에서 실행한다.
-  // Tampermonkey 샌드박스 window에 건 GM 다리와 핫 버전은 페이지 맥락 script가
-  // 읽지 못해, 새 코드가 GM 저장소 없이 옛 버전으로 남고 창 토큰도 빈 값으로
-  // 나가 401이 반복됐다(지시 #74·#75). GM 기능과 핫 버전을 함수 인자로 직접
-  // 건네면 저장소·토큰·실행 버전이 모두 새 코드에 그대로 닿는다.
-  const runScriptCode = (code, version = "") => {
-    const bridge = buildGmBridge();
-    try {
-      const runner = new Function(
-        "GM_getValue", "GM_setValue", "GM_deleteValue", "GM_listValues",
-        "GM_addValueChangeListener", "GM_removeValueChangeListener",
-        "GM_xmlhttpRequest", "GM", "GM_registerMenuCommand",
-        "GM_unregisterMenuCommand", "GM_addElement", "GM_info",
-        "__museToolsHotVersionValue", code);
-      runner(
-        bridge.GM_getValue, bridge.GM_setValue, bridge.GM_deleteValue,
-        bridge.GM_listValues, bridge.GM_addValueChangeListener,
-        bridge.GM_removeValueChangeListener, bridge.GM_xmlhttpRequest,
-        bridge.GM, bridge.GM_registerMenuCommand,
-        bridge.GM_unregisterMenuCommand, bridge.GM_addElement,
-        bridge.GM_info, version || window.__museToolsHotVersion || "");
-      return null;
-    } catch (e) {
-      return e;
-    }
-  };
-  const hotApply = async (prefetchedCode = "", prefetchedVersion = "") => {
-    if (hotApplyingVersion || tornDown) return false;
-    try {
-      let code = prefetchedCode;
-      if (!code) {
-        const res = await gmFetch(`${HOT_UPDATE_URL}?check=${Date.now()}`, { cache: "no-store" });
-        if (!res.ok) { await recordHotFailure(`새 버전 파일 받기 실패 (HTTP ${res.status})`); return false; }
-        code = await res.text();
-      }
-      const version = prefetchedVersion || (code.match(/\/\/ @version\s+(\d+\.\d+\.\d+)/) || [])[1] || "";
-      // 지금 버전보다 높을 때만 적용한다. 같은 버전 재실행은 중복 실행 방지에서 막힌다.
-      if (!version) { await recordHotFailure("새 버전 파일에서 버전을 찾지 못함"); return false; }
-      if (compareScriptVersions(version, SCRIPT_VERSION) <= 0) return false;
-      if (!code.includes("__museToolsTampermonkey") || !code.includes("뮤즈 도구 설정")) {
-        await recordHotFailure(`새 버전 ${version} 파일 내용 검사 실패`); return false;
-      }
-      hotApplyingVersion = version;
-      window.__museToolsHotVersion = version;
-      // 문법 검사를 따로 하지 않는다. 문법 오류가 있으면 script 태그가 아예
-      // 실행되지 않아 옛 인스턴스가 그대로 남고, 그 오류를 여기서 받아
-      // 실패 이유로 기록한다.
-      let runError = null;
-      try {
-        runError = runScriptCode(code, version);
-      } catch (e) {
-        runError = e;
-      }
-      // script 태그 실행이 끝날 때까지 잠깐 기다리며 적용 뒤 버전을 확인한다.
-      // 실행 오류를 이미 받았으면 더 기다리지 않는다.
-      for (let i = 0; i < 50 && !runError && window.__museToolsTampermonkey?.version !== version; i += 1) {
-        await new Promise((r) => nativeSetTimeout(r, 100));
-      }
-      const applied = window.__museToolsTampermonkey?.version === version;
-      if (!applied) {
-        const isSyntaxError = runError
-          && (runError.name === "SyntaxError" || /syntax/i.test(String(runError.message || runError)));
-        if (isSyntaxError) {
-          await recordHotFailure(`새 버전 ${version} 문법 검사 실패: ${runError.name || "SyntaxError"}: ${runError.message || runError}`);
-        } else if (runError) {
-          await recordHotFailure(`새 버전 ${version} 실행 실패: ${runError.name || "Error"}: ${runError.message || runError}`);
-        } else {
-          await recordHotFailure(`새 버전 ${version} 적용 후 실행 버전이 ${window.__museToolsTampermonkey?.version || "없음"}`);
-        }
-        if (!tornDown && window.__museToolsTampermonkey?.version === SCRIPT_VERSION) {
-          // 옛 인스턴스가 그대로 살아 있다. 적용 실패로 표시만 되돌린다.
-          window.__museToolsHotVersion = SCRIPT_VERSION;
-        } else {
-          // 새 코드가 옛 인스턴스를 정리한 뒤 실패했다. 설치 원본으로 되돌린다.
-          window.__museToolsHotVersion = installedVersion;
-          if (ownSource && ownSource !== code) {
-            window.__museToolsHotForce = true;
-            try { runScriptCode(ownSource, installedVersion); } catch {}
-          }
-        }
-        return false;
-      }
-      return applied;
-    } catch (e) {
-      await recordHotFailure(`${e?.name || "Error"}: ${e?.message || e}`);
-      return false;
-    } finally {
-      hotApplyingVersion = "";
-    }
-  };
-  hotApply.version = SCRIPT_VERSION;
-  window.__museToolsHotApply = hotApply;
+  reloadForUpdate.version = SCRIPT_VERSION;
+  window.__museToolsReloadForUpdate = reloadForUpdate;
 
   // ---- chrome 호환 객체 ----
   const startupListeners = new Set();
@@ -656,9 +538,8 @@
     tabs: {
       query: async () => [{ id: 1, url: location.href, active: true }],
       sendMessage: (tabId, message, callback) => dispatchMessage(message, callback),
-      // 핫 적용이 페이지 안에서 새 코드로 교체하므로 탭 새로고침은 절대 하지 않는다.
-      // (refreshMusePagesOnVersionChange가 불러도 여기서 차단된다.)
-      reload: async () => {},
+      // Tampermonkey판은 지금 탭 하나뿐이라 탭 새로고침은 창 새로고침과 같다.
+      reload: async () => { try { location.reload(); } catch {} },
       onUpdated: { addListener: () => {} }
     },
     scripting: {
@@ -756,8 +637,8 @@ async function refreshMusePagesOnVersionChange(details) {
     }
     // 먼저 기록해 뒷단이 다시 깨어나도 같은 버전으로 또 처리하지 않는다.
     await chrome.storage.local.set({ museToolsLoadedVersion: currentVersion, museToolsVersionRefreshFor: refreshKey });
-    // Tampermonkey판은 핫 적용이 페이지 안에서 새 코드로 이미 교체했으므로
-    // 버전이 바뀌어도 페이지를 새로고침하지 않는다. 기록만 남기고 끝낸다.
+    // Tampermonkey판은 새 버전 감지 때 checkAutoUpdate가 창을 새로고침한다.
+    // 여기서는 버전 기록만 남긴다.
   } catch {
     // 새로고침 실패가 확장 동작을 막지 않는다.
   } finally {
@@ -815,9 +696,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 
-// 자동 업데이트: 기본 켜짐. 토글이 켜진 경우에만 확인 주기(기본 15분)마다
+// 자동 업데이트: 기본 켜짐. 토글이 켜진 경우에만 확인 주기마다
 // ssokka/muse-tools 저장소 muse-tools.user.js 파일을 다시 받아 @version을
-// 지금 실행 중인 버전과 비교하고, 신규 버전이 높으면 새로고침 없이 적용한다.
+// 지금 실행 중인 버전과 비교하고, 신규 버전이 높으면 창을 새로고침한다.
+// Tampermonkey 자체 업데이트 주기에 따라 새로고침 뒤에도 옛 버전일 수 있다.
 const startOrderDelayMs = async () => {
   try {
     const cfg = await chrome.storage.local.get({ museToolsSelfId: "" });
@@ -883,15 +765,13 @@ async function checkAutoUpdate() {
     }
     if (!version) { await recordAutoUpdate("자동 업데이트 실패: 신규 버전을 확인하지 못함"); return; }
     try { await chrome.storage.local.set({ museToolsAutoUpdateLatestVersion: version }); } catch {}
-    // 지금 실행 중인 버전보다 높을 때만 방금 받은 새 코드를 새로고침 없이 바로 적용한다.
+    // 지금 실행 중인 버전보다 높을 때만 창을 새로고침한다. 받은 코드는
+    // 실행하지 않는다(핫 적용 제거). 새로고침 뒤 실행 버전은 Tampermonkey
+    // 설치 상태에 달려 있어 여기서 성공으로 기록하지 않는다.
     if (compareVersions(version, chrome.runtime.getManifest().version) <= 0) return;
-    // 성공 기록은 여기서(옛 인스턴스) 쓰지 않는다. 적용된 새 인스턴스가
-    // 시작할 때 직접 남긴다. 옛 인스턴스가 뒤늦게 쓰면 새 인스턴스
-    // 메모리의 기록 배열에 덮여 사라진다.
-    const applied = await window.__museToolsHotApply?.(scriptCode, version);
-    if (!applied) {
-      await recordAutoUpdate(`자동 업데이트 실패: ${version} 적용 후 실행 버전 ${window.__museToolsTampermonkey?.version || "없음"}`);
-      try { await fetch(DEFAULT_USAGE_SERVER + "/approval-card-stuck", { method: "POST", headers: await windowTokenHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ label: `auto-update-fail from=${chrome.runtime.getManifest().version} to=${version} running=${window.__museToolsTampermonkey?.version || ""}`, roomId: location.pathname, cardVisibleMs: 0, reloadCount: 0, at: new Date().toISOString() }) }); } catch {}
+    const reloaded = await window.__museToolsReloadForUpdate?.(version);
+    if (!reloaded) {
+      await recordAutoUpdate(`자동 업데이트 대기: ${version} 감지 후 새로고침했으나 실행 버전 ${window.__museToolsTampermonkey?.version || "없음"}, Tampermonkey 업데이트 확인 대기`);
     }
   } catch (e) {
     await recordAutoUpdate(`자동 업데이트 실패: ${e?.name || "Error"}: ${e?.message || e}`);
@@ -1081,27 +961,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // 승인 카드가 새로고침 2번 뒤에도 남아 있으면 center 사용량 서버로 상태를 보고한다.
 // 보고에는 창 이름표, 카드가 떠 있는 시간, 새로고침 횟수가 들어간다.
 // 사용량 전송 토글과 무관하게 보내되, 서버 주소 설정은 사용량 서버 설정을 그대로 쓴다.
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type !== "muse-tools-records-post") return false;
-  (async () => {
-    const cfg = await chrome.storage.local.get({ museToolsUsageServer: "", museToolsSelfId: "" });
-    const id = String(message.id || cfg.museToolsSelfId || "");
-    if (!id) { sendResponse({ ok: false, error: "no self id" }); return; }
-    const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
-    try {
-      let res = await fetch(base + "/records", { method: "POST",
-        headers: await windowTokenHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ id, records: Array.isArray(message.records) ? message.records.slice(-50) : [] }) });
-      if (res.status === 401 && await reregisterWindowToken(base)) {
-        res = await fetch(base + "/records", { method: "POST",
-          headers: await windowTokenHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ id, records: Array.isArray(message.records) ? message.records.slice(-50) : [] }) });
-      }
-      sendResponse({ ok: res.ok, status: res.status });
-    } catch (e) { sendResponse({ ok: false, error: String(e?.message || e) }); }
-  })();
-  return true;
-});
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== "muse-tools-approval-card-stuck-report") return false;
   (async () => {
@@ -2822,7 +2681,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.122",
+    version: "1.130.124",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -4100,7 +3959,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           const table = el("table", "width:100%;border-collapse:collapse;font-size:12px");
           table.id = "muse-tools-employee-table";
           const headRow = document.createElement("tr");
-          for (const text of ["순서", "ID", "이름", "사용량", "리셋", "연결 상태"]) {
+          for (const text of ["순서", "ID", "이름", "역할", "사용량", "리셋", "연결 상태"]) {
             headRow.appendChild(el("th", "text-align:left;border-bottom:1px solid #444;padding:3px 4px;color:#bbb;white-space:nowrap", text));
           }
           table.appendChild(headRow);
@@ -4176,6 +4035,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
               badge.dataset.museToolsSelfBadge = "1";
               nameCell.appendChild(badge);
             }
+            // 역할은 서버 표 자료(row.role)에서만 읽어 표시한다. 이름·역할 목록 하드코딩 없음.
+            const roleCell = el("td", "padding:3px 4px;white-space:nowrap", String(row?.role || ""));
             const raw = row?.value ?? row?.usage ?? "";
             const value = el("td", "padding:3px 4px;white-space:nowrap", raw === "" ? "" : String(Number(raw)));
             const reset = el("td", "padding:3px 4px;color:#bbb;white-space:nowrap", resetDateText(row?.resetsAt));
@@ -4241,7 +4102,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
               statusCell.appendChild(nameNode);
               if (index < others.length - 1) statusCell.appendChild(el("span", "color:#777", ", "));
             });
-            tr.append(orderCell, addr, nameCell, value, reset, statusCell);
+            tr.append(orderCell, addr, nameCell, roleCell, value, reset, statusCell);
             table.appendChild(tr);
           }
           namesBox.replaceChildren(table);
@@ -4438,11 +4299,6 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       panel.appendChild(box);
     });
     renderRecords();
-    // 최근 기록을 서버로 보내 팀장·담당이 사원 현황 기록·취합 칸에서 직접 읽게 한다.
-    safeSendMessage({ type: "muse-tools-records-post", records: [
-      ...approvalRecords.map((r) => ({ at: recordTime(r), kind: "승인", text: String(r?.text || r?.message || r) })),
-      ...fileRecords.map((r) => ({ at: recordTime(r), kind: "파일", text: String(r?.text || r?.message || r) }))
-    ].sort((a, b) => a.at - b.at).slice(-50) });
     try { chrome.storage?.onChanged?.addListener((changes) => {
       let changed = false;
       if (changes.museToolsApprovalHistory) { approvalRecords = changes.museToolsApprovalHistory.newValue || []; changed = true; }

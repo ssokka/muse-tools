@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
 // @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.113
-// @description  메인뮤즈·일반 뮤즈 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.113 확장 프로그램 Tampermonkey판)
+// @version      1.130.116
+// @description  팀장 깨우기·사원 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.116 확장 프로그램 Tampermonkey판)
 // @author       ssokka
 // @match        https://muse.ai/*
 // @run-at       document-idle
@@ -28,7 +28,7 @@
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.113 Tampermonkey판
+ * muse-tools 1.130.116 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -73,7 +73,7 @@
   };
   // 새로고침 없이 적용된 새 코드는 window.__museToolsHotVersion으로 자기 버전을 알린다.
   // (GM_info의 버전은 Tampermonkey에 설치된 옛 버전 그대로이기 때문이다.)
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.113";
+  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.116";
   // 핫 적용 때 새 코드에 직접 건네는 버전 값. 샌드박스 window와 페이지 window가
   // 갈리면 window.__museToolsHotVersion이 새 코드에 닿지 않으므로 이 값을 먼저 쓴다.
   const hotVersion = String((typeof __museToolsHotVersionValue !== "undefined"
@@ -914,7 +914,7 @@ chrome.runtime.onInstalled.addListener((details) => {
 chrome.runtime.onStartup.addListener(() => { keepMuseTabsActive(); ensureSharedFolderCheck(); ensureWakeCheck(); ensureAutoUpdateCheck(); checkAutoUpdate(); refreshMusePagesOnVersionChange(); });
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === SHARED_FOLDER_CHECK) checkSharedFolderVersion();
-  if (alarm.name === WAKE_CHECK) { signalWakeCheck(); retryAutoOffUsage().catch(() => {}); }
+  if (alarm.name === WAKE_CHECK) { signalWakeCheck(); retryAutoOffUsage(true).catch(() => {}); }
   if (alarm.name === AUTO_UPDATE_CHECK) checkAutoUpdate();
 });
 keepMuseTabsActive();
@@ -1069,7 +1069,7 @@ setTimeout(async () => {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== "muse-tools-usage-report") return false;
   // 전송이 끝난 뒤 응답해야 아이콘 클릭 직후 표를 읽을 때 새 값이 서버에 있다.
-  sendUsageReport({ usage: message.usage, readAt: message.readAt, selfId: message.selfId, resetsAt: message.resetsAt })
+  sendUsageReport({ usage: message.usage, readAt: message.readAt, selfId: message.selfId, resetsAt: message.resetsAt }, true)
     .then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
   return true;
 });
@@ -1110,7 +1110,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // 어느 창 설정에서 보내든, 서버 페이지에서 보내든 같은 고정 주소에 쌓이고
 // 각 창은 아직 받지 않은 번호만 자기 채팅에 넣고 보낸다.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!["muse-tools-broadcast-get", "muse-tools-broadcast-post", "muse-tools-direct-get", "muse-tools-direct-post"].includes(message?.type)) return false;
+  if (!["muse-tools-broadcast-get", "muse-tools-broadcast-post", "muse-tools-direct-get", "muse-tools-direct-post", "muse-tools-leader-instruction-get", "muse-tools-leader-instruction-post", "muse-tools-leader-instruction-ack", "muse-tools-wake-settings-get", "muse-tools-wake-settings-post"].includes(message?.type)) return false;
   (async () => {
     const cfg = await chrome.storage.local.get({ museToolsUsageServer: "" });
     const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
@@ -1118,20 +1118,25 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const timer = setTimeout(() => controller.abort(), 5000);
     try {
       const isDirect = message.type.startsWith("muse-tools-direct");
-      const path = isDirect ? "/direct" : "/broadcast";
+      const isLeaderInstruction = message.type.startsWith("muse-tools-leader-instruction");
+      const isWakeSettings = message.type.startsWith("muse-tools-wake-settings");
+      const path = isWakeSettings ? "/wake-settings"
+        : isLeaderInstruction
+        ? (message.type.endsWith("-ack") ? "/leader-instruction/ack" : "/leader-instruction")
+        : isDirect ? "/direct" : "/broadcast";
       const res = message.type.endsWith("-post")
         ? await fetch(base + path, {
             method: "POST",
             headers: await windowTokenHeaders({ "Content-Type": "application/json" }),
-            body: JSON.stringify({ id: String(message.id || ""), content: String(message.content || ""), at: new Date().toISOString() }),
+            body: JSON.stringify({ id: String(message.id || ""), directId: Number(message.directId) || 0, content: String(message.content || ""), settings: message.settings || null, baseRev: message.baseRev ?? null, at: new Date().toISOString() }),
             signal: controller.signal
           })
-        : await fetch(base + path + (isDirect ? "?id=" + encodeURIComponent(String(message.id || "")) + "&after=" + encodeURIComponent(String(message.after || 0)) : ""), { method: "GET", cache: "no-store", headers: await windowTokenHeaders(), signal: controller.signal });
+        : await fetch(base + path + (isDirect ? "?id=" + encodeURIComponent(String(message.id || "")) + "&after=" + encodeURIComponent(String(message.after || 0)) : isWakeSettings ? "?id=" + encodeURIComponent(String(message.id || "")) : ""), { method: "GET", cache: "no-store", headers: await windowTokenHeaders(), signal: controller.signal });
       let data = null;
       try { data = await res.json(); } catch {}
       sendResponse({ ok: res.ok && data?.ok !== false, status: res.status,
         error: data?.error || res.error || "", finalUrl: res.finalUrl || res.url || "", errorText: res.errorText || "",
-        broadcast: data?.broadcast || null, direct: data?.direct || null });
+        broadcast: data?.broadcast || null, direct: data?.direct || null, leaderInstruction: data?.leaderInstruction || null, wakeSettings: data?.wakeSettings || null });
     } catch (e) {
       sendResponse({ ok: false, reason: e?.kind === "GM_TIMEOUT" || e?.name === "AbortError" ? "timeout" : "connection",
         detail: e?.message || String(e), status: Number(e?.status) || 0,
@@ -1141,6 +1146,123 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
+
+// 깨우기 설정 양방향 동기화: 설정 화면·깨우기 패널(저장소)과 사원 현황
+// 서버 페이지가 같은 하나의 설정(/wake-settings, 사원별)을 본다.
+// 한쪽에서 바꾸면 저장소 변경을 서버에 올리고, 서버 변경은 주기 확인으로
+// 저장소에 내려받아 설정 화면·깨우기 패널이 기존 변경 알림으로 다시 그린다.
+const WAKE_SETTING_KEYS = ["museToolsGlobalPaused",
+  "mainMuseNudgeEnabled", "mainMuseIdleMinutes", "mainMuseNudgeMessage", "mainMuseNudgeRoom",
+  "generalMuseNudgeEnabled", "generalMuseIdleMinutes", "generalMuseNudgeMessage",
+  "generalMuseNudgeRooms", "generalMuseNudgeRoom"];
+const wakeSettingsFromStorage = (cfg) => ({
+  globalPaused: Boolean(cfg.museToolsGlobalPaused),
+  main: { enabled: Boolean(cfg.mainMuseNudgeEnabled),
+    idleMinutes: Math.min(240, Math.max(1, Number(cfg.mainMuseIdleMinutes) || 10)),
+    message: String(cfg.mainMuseNudgeMessage || ""), room: String(cfg.mainMuseNudgeRoom || "") },
+  general: { enabled: Boolean(cfg.generalMuseNudgeEnabled),
+    idleMinutes: Math.min(240, Math.max(1, Number(cfg.generalMuseIdleMinutes) || 10)),
+    message: String(cfg.generalMuseNudgeMessage || ""),
+    rooms: Array.isArray(cfg.generalMuseNudgeRooms) ? cfg.generalMuseNudgeRooms.map(String)
+      : (cfg.generalMuseNudgeRoom ? [String(cfg.generalMuseNudgeRoom)] : []) }
+});
+const wakeSettingsToStorage = (settings) => ({
+  museToolsGlobalPaused: Boolean(settings?.globalPaused),
+  mainMuseNudgeEnabled: Boolean(settings?.main?.enabled),
+  mainMuseIdleMinutes: Math.min(240, Math.max(1, Number(settings?.main?.idleMinutes) || 10)),
+  mainMuseNudgeMessage: String(settings?.main?.message || ""),
+  mainMuseNudgeRoom: String(settings?.main?.room || ""),
+  generalMuseNudgeEnabled: Boolean(settings?.general?.enabled),
+  generalMuseIdleMinutes: Math.min(240, Math.max(1, Number(settings?.general?.idleMinutes) || 10)),
+  generalMuseNudgeMessage: String(settings?.general?.message || ""),
+  generalMuseNudgeRooms: Array.isArray(settings?.general?.rooms) ? settings.general.rooms.map(String) : [],
+  generalMuseNudgeRoom: ""
+});
+let wakeSyncBusy = false;
+let wakeSyncApplying = false;
+let wakeSyncPushTimer = null;
+async function wakeSyncRequest(type, extra = {}) {
+  const cfg = await chrome.storage.local.get({ museToolsUsageServer: "", museToolsSelfId: "" });
+  const selfId = String(cfg?.museToolsSelfId || "");
+  if (!selfId) return null;
+  const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = type.endsWith("-post")
+      ? await fetch(base + "/wake-settings", { method: "POST",
+          headers: await windowTokenHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ id: selfId, settings: extra.settings, baseRev: extra.baseRev ?? null, at: new Date().toISOString() }),
+          signal: controller.signal })
+      : await fetch(base + "/wake-settings?id=" + encodeURIComponent(selfId),
+          { method: "GET", cache: "no-store", headers: await windowTokenHeaders(), signal: controller.signal });
+    let data = null;
+    try { data = await res.json(); } catch {}
+    return { ok: res.ok && data?.ok !== false, status: res.status, wakeSettings: data?.wakeSettings || null };
+  } catch { return null; } finally { clearTimeout(timer); }
+}
+async function pullWakeSettings() {
+  if (wakeSyncBusy) return;
+  wakeSyncBusy = true;
+  try {
+    const res = await wakeSyncRequest("muse-tools-wake-settings-get");
+    const item = res?.wakeSettings;
+    if (!res?.ok || !item) return;
+    const cfg = await chrome.storage.local.get({ museToolsWakeSettingsRev: 0, museToolsWakeSettingsSelfId: "", museToolsSelfId: "" });
+    const knownRev = String(cfg.museToolsWakeSettingsSelfId || "") === String(cfg.museToolsSelfId || "")
+      ? Number(cfg.museToolsWakeSettingsRev) || 0 : 0;
+    if ((Number(item.rev) || 0) > knownRev && item.settings) {
+      wakeSyncApplying = true;
+      try {
+        await chrome.storage.local.set({ ...wakeSettingsToStorage(item.settings),
+          museToolsWakeSettingsRev: Number(item.rev) || 0,
+          museToolsWakeSettingsSelfId: String(cfg.museToolsSelfId || "") });
+      } finally { wakeSyncApplying = false; }
+    } else if ((Number(item.rev) || 0) === 0) {
+      // 서버에 아직 설정이 없으면 이 창의 현재 설정을 처음 값으로 올린다.
+      await pushWakeSettings(true);
+    }
+  } finally { wakeSyncBusy = false; }
+}
+async function pushWakeSettings(force = false) {
+  const defaults = { museToolsWakeSettingsRev: 0, museToolsWakeSettingsSelfId: "", museToolsSelfId: "",
+    museToolsGlobalPaused: false, mainMuseNudgeEnabled: false, mainMuseIdleMinutes: 10,
+    mainMuseNudgeMessage: "", mainMuseNudgeRoom: "", generalMuseNudgeEnabled: false,
+    generalMuseIdleMinutes: 10, generalMuseNudgeMessage: "", generalMuseNudgeRooms: [], generalMuseNudgeRoom: "" };
+  const cfg = await chrome.storage.local.get(defaults);
+  if (!String(cfg.museToolsSelfId || "")) return;
+  const knownRev = String(cfg.museToolsWakeSettingsSelfId || "") === String(cfg.museToolsSelfId || "")
+    ? Number(cfg.museToolsWakeSettingsRev) || 0 : 0;
+  const settings = wakeSettingsFromStorage(cfg);
+  let res = await wakeSyncRequest("muse-tools-wake-settings-post", { settings, baseRev: knownRev });
+  if (res?.status === 409 && res.wakeSettings) {
+    // 다른 쪽이 먼저 바꿨으면 그 값을 먼저 받고, 이 창의 변경을 그 위에 다시 올린다.
+    wakeSyncApplying = true;
+    try {
+      await chrome.storage.local.set({ museToolsWakeSettingsRev: Number(res.wakeSettings.rev) || 0,
+        museToolsWakeSettingsSelfId: String(cfg.museToolsSelfId || "") });
+    } finally { wakeSyncApplying = false; }
+    res = await wakeSyncRequest("muse-tools-wake-settings-post",
+      { settings, baseRev: Number(res.wakeSettings.rev) || 0 });
+  }
+  if (res?.ok && res.wakeSettings) {
+    wakeSyncApplying = true;
+    try {
+      await chrome.storage.local.set({ museToolsWakeSettingsRev: Number(res.wakeSettings.rev) || 0,
+        museToolsWakeSettingsSelfId: String(cfg.museToolsSelfId || "") });
+    } finally { wakeSyncApplying = false; }
+  }
+}
+try {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || wakeSyncApplying) return;
+    if (!WAKE_SETTING_KEYS.some((key) => changes[key])) return;
+    clearTimeout(wakeSyncPushTimer);
+    wakeSyncPushTimer = setTimeout(() => { pushWakeSettings().catch(() => {}); }, 500);
+  });
+} catch {}
+setTimeout(() => { pullWakeSettings().catch(() => {}); }, 3000);
+setInterval(() => { pullWakeSettings().catch(() => {}); }, 5000);
 
 // center muse 폴더 메시지: 자기 멘션만 읽어 채팅에 넣는다.
 // 창 토큰은 이 프로필에만 저장하고 서버에는 해시만 등록한다.
@@ -2675,7 +2797,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   window.__museToolsApprovalWatchdog = {
-    version: "1.130.113",
+    version: "1.130.116",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -3144,6 +3266,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     if (current.trim()) return;
     await safeStorageSet({ museToolsDirectLastId: Number(direct.id) || 0 });
     insertAndSendChat(String(direct.content).trim());
+    // 팀장 지시는 팀장 창(1번)만 수신 확인을 보내 보낸 쪽 상태와 동기화한다.
+    if (selfId === "1") safeSendMessage({ type: "muse-tools-leader-instruction-ack", directId: Number(direct.id) || 0 });
   }
 
   let msgBusy = false;
@@ -3245,6 +3369,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     safeSendMessage({ type: "muse-tools-version-post", bases: ["https://center.tailf3bf7b.ts.net"], id: selfId, version: window.__museToolsTampermonkey?.version || "" });
   }
   window.__museToolsPollBroadcast = pollBroadcast;
+  window.__museToolsPollDirect = pollDirect;
+  window.__museToolsPollMsg = pollMsg;
   // 항목 5(검수 #112): pollBroadcast·pollDirect·pollMsg와 버전 보고도
   // 1번 창이 먼저 시작하고 나머지 창은 30초 뒤에 시작한다.
   (async () => {
@@ -3577,6 +3703,40 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     const usageBox = section("사원 현황");
     const usageTitle = usageBox.querySelector("h3");
     if (usageTitle) usageTitle.id = "muse-tools-employee-title";
+    // 팀장 지시: 어느 창에서 보내든 팀장 창만 수신하고, 상태는 서버와 동기화한다.
+    const leaderBox = el("div", "display:flex;flex-direction:column;gap:6px;margin:8px 0");
+    const leaderInput = document.createElement("textarea");
+    leaderInput.rows = 3;
+    leaderInput.placeholder = "팀장에게만 보낼 지시를 입력하세요.";
+    leaderInput.setAttribute("aria-label", "팀장 지시 입력");
+    leaderInput.style.cssText = "width:100%;box-sizing:border-box;padding:6px;border:1px solid #555;border-radius:6px;background:#222;color:#eee;resize:vertical";
+    const leaderButton = el("button", "flex:none;margin:0;padding:5px 12px;border:1px solid #89749b;border-radius:6px;background:#4b3a58;color:#fff;cursor:pointer", "팀장에게 지시 보내기");
+    leaderButton.type = "button";
+    const leaderStatus = el("p", "display:none;margin:0;color:#cdbfe0;font-size:12px");
+    const setLeaderStatus = (text) => { leaderStatus.textContent = text; leaderStatus.style.display = text ? "" : "none"; };
+    const refreshLeaderStatus = async () => {
+      const res = await safeSendMessage({ type: "muse-tools-leader-instruction-get" });
+      const item = res?.leaderInstruction;
+      if (res?.ok && item?.id) setLeaderStatus("최근 팀장 지시 #" + item.id + " · " + (item.status === "received" ? "팀장 창 수신 완료" : "팀장 창 수신 대기"));
+    };
+    leaderButton.addEventListener("click", async () => {
+      const content = leaderInput.value.trim();
+      if (!content) { setLeaderStatus("지시를 입력해 주세요."); return; }
+      setLeaderStatus("전송 중…");
+      const res = await safeSendMessage({ type: "muse-tools-leader-instruction-post", content });
+      if (!res?.ok) { setLeaderStatus("팀장 지시 전송에 실패했습니다" + (res?.status ? ": HTTP " + res.status : ".")); return; }
+      leaderInput.value = "";
+      setLeaderStatus("팀장 지시 등록됨" + (res.leaderInstruction?.id ? " (#" + res.leaderInstruction.id + ", 팀장 창 수신 대기)" : ""));
+    });
+    const leaderButtonRow = el("div", "display:flex;justify-content:flex-end");
+    leaderButtonRow.appendChild(leaderButton);
+    leaderBox.append(leaderInput, leaderButtonRow, leaderStatus);
+    usageBox.appendChild(leaderBox);
+    refreshLeaderStatus();
+    const leaderSyncTimer = setInterval(() => {
+      if (!document.contains(leaderBox)) { clearInterval(leaderSyncTimer); return; }
+      refreshLeaderStatus();
+    }, 5000);
     usageBox.appendChild(switchRow("사용량 전송", cfg.museToolsUsageSendEnabled,
       (on) => safeStorageSet({ museToolsUsageSendEnabled: on, museToolsUsageAutoOff: false, museToolsUsageFailCount: 0 })));
     const usagePeriodRow = el("div", "display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin:8px 0;font-size:12px;color:#bbb");
@@ -4078,12 +4238,12 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       ? cfg.generalMuseNudgeRooms
       : (cfg.generalMuseNudgeRoom ? [cfg.generalMuseNudgeRoom] : []);
     const profiles = [
-      { key: "main", title: "메인 뮤즈 깨우기", enabled: cfg.mainMuseNudgeEnabled,
+      { key: "main", title: "팀장 깨우기", enabled: cfg.mainMuseNudgeEnabled,
         idle: cfg.mainMuseIdleMinutes, message: cfg.mainMuseNudgeMessage,
-        roomText: cfg.mainMuseNudgeRoom ? "메인 뮤즈 채팅 1개에 고정됨." : "메인 뮤즈 채팅을 아직 고정하지 않았어요." },
-      { key: "general", title: "일반 뮤즈 깨우기", enabled: cfg.generalMuseNudgeEnabled,
+        roomText: cfg.mainMuseNudgeRoom ? "팀장 채팅 1개에 고정됨." : "팀장 채팅을 아직 고정하지 않았어요." },
+      { key: "general", title: "사원 깨우기", enabled: cfg.generalMuseNudgeEnabled,
         idle: cfg.generalMuseIdleMinutes, message: cfg.generalMuseNudgeMessage,
-        roomText: generalRooms.length ? `일반 뮤즈 채팅 ${generalRooms.length}개에 고정됨.` : "일반 뮤즈 채팅을 추가해 주세요." }
+        roomText: generalRooms.length ? `사원 채팅 ${generalRooms.length}개에 고정됨.` : "사원 채팅을 추가해 주세요." }
     ];
     for (const profile of profiles) {
       const box = section(""); box.firstChild?.remove();
@@ -4102,14 +4262,14 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           ? stored.generalMuseNudgeRooms
           : (stored.generalMuseNudgeRoom ? [stored.generalMuseNudgeRoom] : []);
         if (profile.key === "main") {
-          if (rooms.includes(roomId)) { roomStatus.textContent = "이 채팅은 일반 뮤즈에 이미 추가돼 있어요."; return; }
+          if (rooms.includes(roomId)) { roomStatus.textContent = "이 채팅은 사원 깨우기에 이미 추가돼 있어요."; return; }
           await safeStorageSet({ mainMuseNudgeRoom: roomId, museToolsMainPinManualUnpin: false });
-          roomStatus.textContent = `메인 뮤즈 채팅에 고정했어요: ${document.title || currentRoomId()}`;
+          roomStatus.textContent = `팀장 채팅에 고정했어요: ${document.title || currentRoomId()}`;
         } else {
-          if (stored.mainMuseNudgeRoom === roomId) { roomStatus.textContent = "이 채팅은 메인 뮤즈에 이미 고정돼 있어요."; return; }
+          if (stored.mainMuseNudgeRoom === roomId) { roomStatus.textContent = "이 채팅은 팀장 깨우기에 이미 고정돼 있어요."; return; }
           if (!rooms.includes(roomId)) rooms.push(roomId);
           await safeStorageSet({ generalMuseNudgeRooms: rooms, generalMuseNudgeRoom: "" });
-          roomStatus.textContent = `일반 뮤즈 채팅 ${rooms.length}개에 고정됨: ${document.title || currentRoomId()}`;
+          roomStatus.textContent = `사원 채팅 ${rooms.length}개에 고정됨: ${document.title || currentRoomId()}`;
         }
       }));
       // 깨우기 바로 아래 줄: 주기 입력칸, 그 옆 같은 줄에 상태 표시
@@ -4140,6 +4300,25 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         });
       });
       box.appendChild(messageInput);
+      // 사원 현황에서 바꾼 깨우기 설정이 내려오면 열린 설정 화면에도 바로 반영한다.
+      const wakeSwitch = box.querySelector("[role='switch']");
+      safeOnChanged((changes, area) => {
+        if (area !== "local" || !box.isConnected) return;
+        const keys = profile.key === "main"
+          ? { enabled: "mainMuseNudgeEnabled", idle: "mainMuseIdleMinutes", message: "mainMuseNudgeMessage" }
+          : { enabled: "generalMuseNudgeEnabled", idle: "generalMuseIdleMinutes", message: "generalMuseNudgeMessage" };
+        if (changes[keys.enabled] && wakeSwitch) {
+          const on = Boolean(changes[keys.enabled].newValue);
+          wakeSwitch.setAttribute("aria-checked", String(on));
+          const track = wakeSwitch.children[1];
+          if (track) { track.style.background = on ? "#7b5ea7" : "#4a4a4a";
+            if (track.firstChild) track.firstChild.style.left = on ? "18px" : "2px"; }
+        }
+        if (changes[keys.idle] && document.activeElement !== idleInput)
+          idleInput.value = String(Math.min(240, Math.max(1, Number(changes[keys.idle].newValue) || 10)));
+        if (changes[keys.message] && document.activeElement !== messageInput)
+          messageInput.value = String(changes[keys.message].newValue || "");
+      });
       window.__museToolsSafeSection(() => bodyBox.appendChild(box));
     }
 
@@ -4738,7 +4917,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
   }
 
   function createMonitorButton(profile) {
-    const sw = createSwitch("깨우기", settings[profile].enabled, `${profile === "main" ? "메인뮤즈" : "일반 뮤즈"} 자동 깨우기를 켜거나 끕니다.`, () => {
+    const sw = createSwitch("깨우기", settings[profile].enabled, `${profile === "main" ? "팀장" : "사원"} 자동 깨우기를 켜거나 끕니다.`, () => {
       safeStorageSet({ [enabledStorageKey(profile)]: !settings[profile].enabled });
     });
     sw.style.width = "auto";
@@ -4750,7 +4929,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     line.style.cssText = "display:flex;flex-direction:column;gap:4px;margin-top:6px";
     const label = document.createElement("div");
     label.style.cssText = "font-weight:600";
-    label.textContent = `${profile === "main" ? "메인뮤즈" : "일반 뮤즈"} · ${mode}`;
+    label.textContent = `${profile === "main" ? "팀장" : "사원"} · ${mode}`;
     const status = document.createElement("div");
     status.style.cssText = "font-size:10px;opacity:.78;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
     countdownNodes[profile] = status;
@@ -4763,7 +4942,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     interval.step = "1";
     interval.value = String(settings[profile].idleMinutes);
     interval.title = "뮤즈 답변이 없을 때 다시 깨우기까지 기다릴 시간(분)";
-    interval.setAttribute("aria-label", `${profile === "main" ? "메인뮤즈" : "일반 뮤즈"} 주기(분)`);
+    interval.setAttribute("aria-label", `${profile === "main" ? "팀장" : "사원"} 주기(분)`);
     interval.style.cssText = "box-sizing:border-box;width:42px;padding:3px 2px;border:1px solid #756780;border-radius:5px;background:#29252e;color:#fff;font:11px system-ui,sans-serif";
     interval.addEventListener("change", () => {
       const minutes = Math.min(240, Math.max(1, Math.floor(Number(interval.value) || DEFAULT_IDLE_MINUTES)));
@@ -4779,7 +4958,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     message.rows = 2;
     message.maxLength = 10000;
     message.value = settings[profile].message;
-    message.title = `${profile === "main" ? "메인뮤즈" : "일반 뮤즈"} 깨우기 문구`;
+    message.title = `${profile === "main" ? "팀장" : "사원"} 깨우기 문구`;
     message.setAttribute("aria-label", message.title);
     message.style.cssText = "box-sizing:border-box;width:100%;padding:4px 6px;border:1px solid #756780;border-radius:5px;background:#29252e;color:#fff;font:11px system-ui,sans-serif;resize:vertical";
     message.addEventListener("change", () => {
@@ -4969,7 +5148,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     } catch {
       awaitingMuseReply[profile] = false;
       setCycleAt(profile);
-      panelNotice = `${profile === "main" ? "메인뮤즈" : "일반 뮤즈"} 전송 오류. 설정한 다음 주기에 다시 시도합니다.`;
+      panelNotice = `${profile === "main" ? "팀장" : "사원"} 전송 오류. 설정한 다음 주기에 다시 시도합니다.`;
       setLastResult(profile, "전송 오류 · 다음 주기에 재시도");
       recordAndRender(profile);
       return;
@@ -4983,7 +5162,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     } else {
       awaitingMuseReply[profile] = false;
       setCycleAt(profile);
-      panelNotice = `${profile === "main" ? "메인뮤즈" : "일반 뮤즈"} 전송 실패: ${result.error}`;
+      panelNotice = `${profile === "main" ? "팀장" : "사원"} 전송 실패: ${result.error}`;
       setLastResult(profile, "전송 실패 · 다음 주기에 재시도");
       renderPanel();
     }
@@ -5060,7 +5239,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
   });
 
   safeOnMessage((request, _sender, sendResponse) => {
-    if (request?.type === "muse-tools-wake-check") { scheduleScan(); return; }
+    if (request?.type === "muse-tools-wake-check") { scheduleScan(); try { window.__museToolsPollBroadcast?.(); window.__museToolsPollDirect?.(); window.__museToolsPollMsg?.(); } catch {} return; }
     if (request?.type === "getCurrentMuseRoom" || request?.type === "getMainMuseRoom") {
       sendResponse({ roomId: currentRoomId() });
       return true;

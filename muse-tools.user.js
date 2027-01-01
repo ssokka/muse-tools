@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name         뮤즈 작업 도우미
-// @namespace    https://github.com/ssokka/muse-tools
-// @version      1.130.127
-// @description  팀장 깨우기·사원 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.127 확장 프로그램 Tampermonkey판)
-// @author       ssokka
+// @namespace    muse-tools
+// @version      1.130.132
+// @description  팀장 깨우기·사원 깨우기와 Muse 승인 카드를 관리합니다. (muse-tools 1.130.132 확장 프로그램 Tampermonkey판)
 // @match        https://muse.ai/*
+// @match        https://center.tailf3bf7b.ts.net/*
+// @match        http://100.90.0.1:18090/*
 // @run-at       document-idle
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -20,16 +21,15 @@
 // @grant        GM_addElement
 // @grant        unsafeWindow
 // @connect      muse.ai
-// @connect      raw.githubusercontent.com
 // @connect      100.90.0.1
 // @connect      center
 // @connect      center.tailf3bf7b.ts.net
-// @updateURL    https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/muse-tools.user.js
-// @downloadURL  https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/muse-tools.user.js
+// @updateURL    https://center.tailf3bf7b.ts.net/script/muse-tools.user.js
+// @downloadURL  https://center.tailf3bf7b.ts.net/script/muse-tools.user.js
 // ==/UserScript==
 
 /*
- * muse-tools 1.130.127 Tampermonkey판
+ * muse-tools 1.130.132 Tampermonkey판
  *
  * 확장 프로그램 파일(background.js, muse-approvals.js,
  * muse-usage.js, muse-settings.js, content.js)을 순서대로 그대로 담고,
@@ -77,7 +77,23 @@
   // 공유 창(unsafeWindow)에 둔다. 핫 적용된 새 코드는 페이지 맥락에서 돌고
   // unsafeWindow를 부팅 다리 인자로 받아 같은 등록부를 본다.
   const sharedWindow = (typeof unsafeWindow !== "undefined" && unsafeWindow) ? unsafeWindow : window;
-  const installedVersion = (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.127";
+  // 사원 현황 서버 페이지를 열면 창 토큰을 주소가 아닌 sessionStorage로 붙인다.
+  // 토큰은 GM 저장소에서 읽고, 페이지 스크립트가 헤더로 보낸다(URL에 넣지 않음).
+  if (location.hostname === "center.tailf3bf7b.ts.net" || location.hostname === "100.90.0.1") {
+    try {
+      const tok = (typeof GM_getValue === "function" ? GM_getValue("museToolsMsgWindowToken", "") : "") || "";
+      if (tok && sessionStorage.getItem("museToolsWindowToken") !== tok) {
+        sessionStorage.setItem("museToolsWindowToken", tok);
+        location.reload();
+      }
+    } catch {}
+    return;
+  }
+  // 설치 버전은 Tampermonkey GM_info.script.version이다. 핫 적용으로 실행 버전이
+  // 앞서가도 설치 버전은 첫 로드 값을 공유 창에 남겨 구분해 보고한다.
+  const installedVersion = sharedWindow.__museToolsInstalledVersion
+    || (typeof GM_info !== "undefined" && GM_info?.script?.version) || "1.130.132";
+  sharedWindow.__museToolsInstalledVersion = installedVersion;
   // 핫 적용 때 새 코드에 직접 건네는 버전 값. GM_info 버전은 설치된 옛 버전일
   // 수 있어 이 값을 먼저 쓴다(부팅 다리가 GM_info도 새 버전으로 맞춰 건넨다).
   const hotVersion = String((typeof __museToolsHotVersionValue !== "undefined"
@@ -492,7 +508,7 @@
   //   실패하면 실제 오류 문구를 그대로 최근 기록에 남기고, 옛 인스턴스가
   //   정리된 뒤 실패했으면 설치 원본으로 되돌린다.
   // 실제 창 시험 통과 전에는 자동으로 된다고 보고하지 않는다.
-  const HOT_UPDATE_URL = "https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/muse-tools.user.js";
+  const HOT_UPDATE_URL = "https://center.tailf3bf7b.ts.net/script/muse-tools.user.js";
   const HOT_APPLY_COOLDOWN_MS = 15 * 60 * 1000;
   let hotApplyingVersion = "";
   const recordHotResult = async (text) => {
@@ -740,8 +756,8 @@ const SHARED_FOLDER_CHECK = "muse-tools-shared-folder-version-check";
 const WAKE_CHECK = "muse-tools-wake-check";
 const AUTO_UPDATE_CHECK = "muse-tools-auto-update-check";
 const AUTO_UPDATE_PERIOD_MINUTES = 1; // 확인 주기 기본값 15분, 설정에서 바꾼다
-const AUTO_UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/manifest.json";
-const AUTO_UPDATE_SCRIPT_URL = "https://raw.githubusercontent.com/ssokka/muse-tools/refs/heads/main/muse-tools.user.js";
+const AUTO_UPDATE_MANIFEST_URL = "https://center.tailf3bf7b.ts.net/script/manifest.json";
+const AUTO_UPDATE_SCRIPT_URL = "https://center.tailf3bf7b.ts.net/script/muse-tools.user.js";
 
 async function ensureWakeCheck() {
   const alarm = await chrome.alarms.get(WAKE_CHECK);
@@ -861,7 +877,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 
 // 자동 업데이트: 기본 켜짐. 토글이 켜진 경우에만 확인 주기마다
-// ssokka/muse-tools 저장소 muse-tools.user.js 파일을 다시 받아 @version을
+// 우리 서버 /script/muse-tools.user.js 파일을 다시 받아 @version을
 // 지금 실행 중인 버전과 비교하고, 신규 버전이 높으면 받은 코드를
 // 새로고침 없이 실행해 교체한다(핫 적용).
 const startOrderDelayMs = async () => {
@@ -1162,7 +1178,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // 어느 창 설정에서 보내든, 서버 페이지에서 보내든 같은 고정 주소에 쌓이고
 // 각 창은 아직 받지 않은 번호만 자기 채팅에 넣고 보낸다.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!["muse-tools-broadcast-get", "muse-tools-broadcast-post", "muse-tools-direct-get", "muse-tools-direct-post", "muse-tools-leader-instruction-get", "muse-tools-leader-instruction-post", "muse-tools-leader-instruction-ack", "muse-tools-wake-settings-get", "muse-tools-wake-settings-post"].includes(message?.type)) return false;
+  if (!["muse-tools-broadcast-get", "muse-tools-broadcast-post", "muse-tools-direct-get", "muse-tools-direct-post", "muse-tools-leader-instruction-get", "muse-tools-leader-instruction-post", "muse-tools-leader-instruction-ack", "muse-tools-direct-ack-post", "muse-tools-rules-get", "muse-tools-rules-ack-post", "muse-tools-wake-settings-get", "muse-tools-wake-settings-post"].includes(message?.type)) return false;
   (async () => {
     const cfg = await chrome.storage.local.get({ museToolsUsageServer: "" });
     const base = normalizeUsageServer(cfg.museToolsUsageServer) || DEFAULT_USAGE_SERVER;
@@ -1172,7 +1188,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const isDirect = message.type.startsWith("muse-tools-direct");
       const isLeaderInstruction = message.type.startsWith("muse-tools-leader-instruction");
       const isWakeSettings = message.type.startsWith("muse-tools-wake-settings");
-      const path = isWakeSettings ? "/wake-settings"
+      const path = message.type === "muse-tools-direct-ack-post" ? "/direct/ack"
+        : message.type === "muse-tools-rules-get" ? "/rules"
+        : message.type === "muse-tools-rules-ack-post" ? "/rules-ack"
+        : isWakeSettings ? "/wake-settings"
         : isLeaderInstruction
         ? (message.type.endsWith("-ack") ? "/leader-instruction/ack" : "/leader-instruction")
         : isDirect ? "/direct" : "/broadcast";
@@ -1180,7 +1199,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         ? await fetch(base + path, {
             method: "POST",
             headers: await windowTokenHeaders({ "Content-Type": "application/json" }),
-            body: JSON.stringify({ id: String(message.id || ""), directId: Number(message.directId) || 0, content: String(message.content || ""), settings: message.settings || null, baseRev: message.baseRev ?? null, at: new Date().toISOString() }),
+            body: JSON.stringify({ id: String(message.id || ""), directId: Number(message.directId) || 0, hash: String(message.hash || ""), content: String(message.content || ""), settings: message.settings || null, baseRev: message.baseRev ?? null, at: new Date().toISOString() }),
             signal: controller.signal
           })
         : await fetch(base + path + (isDirect ? "?id=" + encodeURIComponent(String(message.id || "")) + "&after=" + encodeURIComponent(String(message.after || 0)) : isWakeSettings ? "?id=" + encodeURIComponent(String(message.id || "")) : ""), { method: "GET", cache: "no-store", headers: await windowTokenHeaders(), signal: controller.signal });
@@ -1188,7 +1207,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       try { data = await res.json(); } catch {}
       sendResponse({ ok: res.ok && data?.ok !== false, status: res.status,
         error: data?.error || res.error || "", finalUrl: res.finalUrl || res.url || "", errorText: res.errorText || "",
-        broadcast: data?.broadcast || null, direct: data?.direct || null, leaderInstruction: data?.leaderInstruction || null, wakeSettings: data?.wakeSettings || null });
+        broadcast: data?.broadcast || null, direct: data?.direct || null, leaderInstruction: data?.leaderInstruction || null, wakeSettings: data?.wakeSettings || null, rules: data?.rules || null, rulesAck: data?.rulesAck || null });
     } catch (e) {
       sendResponse({ ok: false, reason: e?.kind === "GM_TIMEOUT" || e?.name === "AbortError" ? "timeout" : "connection",
         detail: e?.message || String(e), status: Number(e?.status) || 0,
@@ -1319,19 +1338,22 @@ setInterval(() => { pullWakeSettings().catch(() => {}); }, 5000);
 // center muse 폴더 메시지: 자기 멘션만 읽어 채팅에 넣는다.
 // 창 토큰은 이 프로필에만 저장하고 서버에는 해시만 등록한다.
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!["muse-tools-msg-inbox", "muse-tools-msg-register", "muse-tools-msg-seen"].includes(message?.type)) return false;
+  if (!["muse-tools-msg-inbox", "muse-tools-msg-register", "muse-tools-register-request", "muse-tools-msg-seen"].includes(message?.type)) return false;
   (async () => {
     const base = "https://center.tailf3bf7b.ts.net";
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      const headers = { "Content-Type": "application/json", "X-Muse-Token": String(message.token || "") };
+      const headers = { "Content-Type": "application/json", "X-Muse-Token": String(message.token || ""),
+        ...(message.oldToken ? { "X-Muse-Old-Token": String(message.oldToken) } : {}),
+        ...(message.leaderToken ? { "X-Muse-Leader-Token": String(message.leaderToken) } : {}) };
       const res = message.type === "muse-tools-msg-inbox"
         ? await fetch(base + "/msg/inbox?id=" + encodeURIComponent(String(message.id || "")),
             { method: "GET", cache: "no-store", headers, signal: controller.signal })
-        : await fetch(base + (message.type === "muse-tools-msg-register" ? "/msg/register-window" : "/msg/seen"),
+        : await fetch(base + (message.type === "muse-tools-msg-register" ? "/msg/register-window"
+              : message.type === "muse-tools-register-request" ? "/register-request" : "/msg/seen"),
             { method: "POST", headers, signal: controller.signal,
-              body: JSON.stringify(message.type === "muse-tools-msg-register"
+              body: JSON.stringify(message.type === "muse-tools-msg-register" || message.type === "muse-tools-register-request"
                 ? { id: String(message.id || ""), tokenHash: String(message.tokenHash || "") }
                 : { id: String(message.id || ""), last: Number(message.last) || 0 }) });
       let data = null;
@@ -1636,7 +1658,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                   : message.type === "muse-tools-invites-post"
                     ? await fetch(base + "/invites", { method: "POST", headers, body: JSON.stringify({ id: message.id || "", otherId: message.otherId || "", invited: message.invited !== false }), signal: controller.signal })
                     : message.type === "muse-tools-version-post"
-                      ? await fetch(base + "/version", { method: "POST", headers, body: JSON.stringify({ id: message.id || "", version: message.version || "", at: new Date().toISOString() }), signal: controller.signal })
+                      ? await fetch(base + "/version", { method: "POST", headers, body: JSON.stringify({ id: message.id || "", version: message.version || "", installedVersion: message.installedVersion || "", status: message.status || null, at: new Date().toISOString() }), signal: controller.signal })
                     : message.type === "muse-tools-order-post"
                       ? await fetch(base + "/order", { method: "POST", headers, body: JSON.stringify(message.orders && typeof message.orders === "object" ? { orders: message.orders } : { id: message.id || "", displayOrder: message.displayOrder ?? null }), signal: controller.signal })
                   : await fetch(base + "/names", { method: "POST", headers, body: JSON.stringify(message.names || {}), signal: controller.signal });
@@ -2849,7 +2871,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   // 시험·확인용 읽기 전용 상태. 페이지에서 감시를 조작할 수는 없다.
   sharedWindow.__museToolsApprovalWatchdog = {
-    version: "1.130.127",
+    version: "1.130.132",
     watchMs: CARD_WATCH_MS,
     maxReloads: CARD_MAX_RELOADS,
     state: () => {
@@ -3192,6 +3214,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     museToolsUsageServer: "",
     museToolsSelfId: "",
     museToolsSelfName: "",
+    museToolsReportRoomName: "",
     museToolsRegisteredDirectory: [],
     mainMuseNudgeEnabled: false,
     mainMuseIdleMinutes: 10,
@@ -3218,6 +3241,21 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
   // http(s):// 로 시작하면 주소 내용을 가져오고, 아니면 무조건 메시지 그대로 보낸다.
   // 꺼져 있던 창도 켜지면 고정 주소에서 읽어 받는다. 같은 발송은 번호로 한 번만 받는다.
   const broadcastTabId = Math.random().toString(36).slice(2);
+  // 여러 탭에서 한 번만 해야 하는 일은 Web Locks로 한 탭만 실행한다.
+  // 잠금을 못 쓰는 환경에서는 작업 안의 찜(claim) 확인으로 중복을 막는다.
+  const runOnceAcrossTabs = async (name, task) => {
+    try {
+      if (typeof navigator !== "undefined" && navigator.locks?.request) {
+        return await navigator.locks.request(name, { ifAvailable: true }, async (lock) => {
+          if (!lock) return false;
+          await task();
+          return true;
+        });
+      }
+    } catch {}
+    await task();
+    return true;
+  };
   let broadcastBusy = false;
   const broadcastAttempts = new Map();
   const findChatInput = () => [...document.querySelectorAll("textarea,[contenteditable='true']")]
@@ -3255,6 +3293,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       const broadcastId = Number(broadcast.id) || 0;
       const cfg = await safeStorageGet({ museToolsBroadcastLastId: 0 });
       if (broadcastId <= (Number(cfg?.museToolsBroadcastLastId) || 0)) return;
+      if (!(await inDesignatedReportRoom())) return;
       const content = String(broadcast.content).trim();
       // [연결 지시] 대상: 상대 초대 링크 열기 — 채팅에 넣지 않고 대상 창만 상대 링크를 현재 창에 띄운다.
       const connectCmd = content.match(/^\[연결 지시\]\s*(\S+):\s*(\S+)\s*초대 링크 열기/);
@@ -3301,25 +3340,178 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       insertAndSendChat(text);
     } catch {} finally { broadcastBusy = false; }
   }
+  // 보고 사이드 채팅: 이름으로 정한다(기본값은 설정 기본값, 변경 가능).
+  // 방 이름·링크 하드코딩 없이 설정값 이름과 화면에 보이는 채팅 이름을
+  // 맞춰 본다. 그 방에서만 보고를 삽입하고, 다른 탭은 lastId를 전진시키지
+  // 않아 보고 사이드 채팅 탭이 받을 수 있게 남긴다.
+  const DEFAULT_REPORT_ROOM_NAME = "사원 보고";
+  async function reportRoomName(cfgIn) {
+    const cfg = cfgIn || await safeStorageGet({ museToolsReportRoomName: "" });
+    return String(cfg?.museToolsReportRoomName || "").trim() || DEFAULT_REPORT_ROOM_NAME;
+  }
+  const roomNameCandidates = () => [...document.querySelectorAll("a,button,[role='button'],[role='listitem'],li,h1,h2,h3,[role='heading']")]
+    .filter((node) => !node.closest("#muse-tools-settings-panel") && node.getClientRects().length)
+    .map((node) => ({ node, text: clean(node.innerText || node.textContent || "") }));
+  async function reportRoomState(cfgIn) {
+    const name = await reportRoomName(cfgIn);
+    const candidates = roomNameCandidates();
+    const present = candidates.some((c) => c.text === name);
+    const titleHit = clean(document.title || "").split(/[\-|·]/).map((x) => x.trim()).includes(name);
+    const headingHit = candidates.some((c) => /^(H1|H2|H3)$/.test(c.node.tagName) && c.text === name);
+    const activeHit = candidates.some((c) => c.text === name
+      && (c.node.getAttribute("aria-current") || c.node.getAttribute("aria-selected") === "true"
+        || /(^|\s)(active|selected|current)(\s|$)/i.test(String(c.node.className || ""))));
+    return { name, present: present || titleHit, current: Boolean(titleHit || headingHit || activeHit) };
+  }
+  // 없어짐 알림(한 번만): 있던 보고 사이드 채팅이 사라지면 지금 채팅 중인
+  // 사이드 채팅에 한 번만 알린다. 팀장이 새 보고 사이드 채팅을 만든다.
+  // 완료 표시는 전송 성공 뒤에만 저장한다. 실패하면 완료로 치지 않고
+  // 다음 주기에 다시 시도하며, 여러 탭에서는 찜한 탭 하나만 보낸다.
+  async function notifyReportRoomGone(state) {
+    await runOnceAcrossTabs("muse-tools-report-room-gone", async () => {
+      const cfg = await safeStorageGet({ museToolsReportRoomWasPresent: false,
+        museToolsReportRoomGoneNotified: "", museToolsReportRoomGoneClaim: null });
+      if (!cfg?.museToolsReportRoomWasPresent) return;
+      if (cfg?.museToolsReportRoomGoneNotified === state.name) {
+        await safeStorageSet({ museToolsReportRoomWasPresent: false });
+        return;
+      }
+      const claim = cfg?.museToolsReportRoomGoneClaim;
+      const now = Date.now();
+      if (claim?.name === state.name && claim?.state === "done") {
+        await safeStorageSet({ museToolsReportRoomWasPresent: false,
+          museToolsReportRoomGoneNotified: state.name });
+        return;
+      }
+      // 다른 탭이 보내는 중이면 그 탭에 맡긴다. 오래된 찜(탭 종료 등)은 넘겨받는다.
+      if (claim?.name === state.name && claim?.state === "sending"
+          && claim?.tab !== broadcastTabId && now - (Number(claim.at) || 0) < 60000) return;
+      // 전송 실패 직후에는 잠시 쉬었다가 다시 시도한다.
+      if (claim?.name === state.name && claim?.state === "failed"
+          && now - (Number(claim.at) || 0) < 30000) return;
+      await safeStorageSet({ museToolsReportRoomGoneClaim:
+        { name: state.name, tab: broadcastTabId, at: now, state: "sending" } });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const check = await safeStorageGet({ museToolsReportRoomGoneClaim: null,
+        museToolsReportRoomGoneNotified: "" });
+      if (check?.museToolsReportRoomGoneNotified === state.name) return;
+      if (check?.museToolsReportRoomGoneClaim?.tab !== broadcastTabId
+          || check?.museToolsReportRoomGoneClaim?.state !== "sending") return;
+      const sent = await insertAndSendChatAsync("보고 사이드 채팅 \"" + state.name + "\"이(가) 없어졌습니다. 팀장이 새 보고 사이드 채팅을 만들어 주세요.");
+      if (sent) {
+        await safeStorageSet({ museToolsReportRoomWasPresent: false,
+          museToolsReportRoomGoneNotified: state.name,
+          museToolsReportRoomGoneClaim:
+            { name: state.name, tab: broadcastTabId, at: Date.now(), state: "done" } });
+      } else {
+        // 완료 표시를 저장하지 않는다. 있던 것으로 유지해 다음 주기에 재시도한다.
+        await safeStorageSet({ museToolsReportRoomGoneClaim:
+          { name: state.name, tab: broadcastTabId, at: Date.now(), state: "failed" } });
+      }
+    });
+  }
+  async function inDesignatedReportRoom() {
+    const state = await reportRoomState();
+    try {
+      const cfg = await safeStorageGet({ museToolsReportRoomWasPresent: false,
+        museToolsReportRoomGoneNotified: "", museToolsReportRoomGoneClaim: null });
+      if (state.present) {
+        if (!cfg?.museToolsReportRoomWasPresent || cfg?.museToolsReportRoomGoneNotified
+            || cfg?.museToolsReportRoomGoneClaim) {
+          await safeStorageSet({ museToolsReportRoomWasPresent: true,
+            museToolsReportRoomGoneNotified: "", museToolsReportRoomGoneClaim: null });
+        }
+      } else {
+        await notifyReportRoomGone(state);
+      }
+    } catch {}
+    return state.current;
+  }
+  sharedWindow.__museToolsReportRoomState = reportRoomState;
+  sharedWindow.__museToolsDesignatedReportRoom = async () => (await reportRoomState()).name;
+  // 전송 성공을 비동기로 정확히 판정한다: 보내기 클릭 뒤 입력창이 비워질
+  // 때까지 기다리고, 시간 초과면 실패로 본다(lastId 전진·ack 하지 않음).
+  const insertAndSendChatAsync = (text) => new Promise((resolve) => {
+    const input = findChatInput();
+    if (!input) { resolve(false); return; }
+    const current = "value" in input ? input.value : input.innerText;
+    if (current.trim()) { resolve(false); return; }
+    input.focus();
+    if ("value" in input) {
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set;
+      setter ? setter.call(input, text) : input.value = text;
+    } else input.textContent = text;
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+    let settled = false;
+    const done = (ok) => { if (!settled) { settled = true; resolve(ok); } };
+    setTimeout(() => {
+      const send = [...document.querySelectorAll("button,[role='button']")]
+        .filter((node) => !node.closest("#muse-tools-settings-panel") && node.getClientRects().length && !node.disabled)
+        .find((node) => /전송|보내기|send/i.test([node.innerText, node.getAttribute("aria-label"), node.title].filter(Boolean).join(" ")));
+      if (send) send.click();
+      else input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }));
+      const started = Date.now();
+      const check = () => {
+        const now = "value" in input ? input.value : input.innerText;
+        if (!String(now || "").trim()) { done(true); return; }
+        if (Date.now() - started > 3000) { done(false); return; }
+        setTimeout(check, 150);
+      };
+      setTimeout(check, 150);
+    }, 300);
+  });
+  // 규칙·강제: 규칙 본문은 서버에만 있고 도구가 읽어 해시를 대조한 뒤
+  // 읽음 확인을 보낸다. 확인 전에는 서버가 발송·보고를 409로 막는다.
+  let rulesEnsureBusy = false;
+  async function ensureRulesAck(selfId) {
+    if (!selfId || rulesEnsureBusy) return;
+    rulesEnsureBusy = true;
+    try {
+      const res = await safeSendMessage({ type: "muse-tools-rules-get", id: selfId });
+      const rules = res?.rules;
+      if (!res?.ok || !rules?.hash) return;
+      const cfg = await safeStorageGet({ museToolsRulesHash: "" });
+      if (cfg?.museToolsRulesHash === rules.hash) return;
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(rules.body || "")));
+      const hash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+      if (hash !== rules.hash) return;
+      const ack = await safeSendMessage({ type: "muse-tools-rules-ack-post", id: selfId, hash });
+      if (ack?.ok) await safeStorageSet({ museToolsRulesHash: hash });
+    } catch {} finally { rulesEnsureBusy = false; }
+  }
+  sharedWindow.__museToolsEnsureRulesAck = ensureRulesAck;
+  let directBusy = false;
   async function pollDirect() {
-    const cfg = await safeStorageGet({ museToolsSelfId: "", museToolsDirectLastId: 0 });
-    // selfIdForInvite는 다른 블록 안 변수라 여기서 쓰면 자기 ID가
-    // 저장 안 된 창에서 오류가 나 개인 메시지를 못 받는다.
+    if (directBusy) return;
+    directBusy = true;
+    try {
+    const cfg = await safeStorageGet({ museToolsSelfId: "", museToolsDirectLastId: 0,
+      museToolsDirectPendingAck: 0, museToolsReportRoom: "", mainMuseNudgeRoom: "",
+      generalMuseNudgeRooms: [], generalMuseNudgeRoom: "" });
     const selfId = cfg?.museToolsSelfId || "";
     if (!selfId) return;
+    ensureRulesAck(selfId);
+    // ack 재시도는 ack만 다시 보낸다. 내용을 다시 삽입하지 않는다.
+    const pendingAck = Number(cfg?.museToolsDirectPendingAck) || 0;
+    if (pendingAck > 0) {
+      const ack = await safeSendMessage({ type: "muse-tools-direct-ack-post", id: selfId, directId: pendingAck });
+      if (ack?.ok) await safeStorageSet({ museToolsDirectPendingAck: 0 });
+      else return;
+    }
+    if (!(await inDesignatedReportRoom())) return;
     const res = await safeSendMessage({ type: "muse-tools-direct-get", id: selfId,
       after: Number(cfg?.museToolsDirectLastId) || 0 });
     const direct = res?.direct;
     if (!res?.ok || !direct || !String(direct.content || "").trim()) return;
-    if ((Number(direct.id) || 0) <= (Number(cfg?.museToolsDirectLastId) || 0)) return;
-    const input = findChatInput();
-    if (!input) return;
-    const current = "value" in input ? input.value : input.innerText;
-    if (current.trim()) return;
-    await safeStorageSet({ museToolsDirectLastId: Number(direct.id) || 0 });
-    insertAndSendChat(String(direct.content).trim());
-    // 팀장 지시는 팀장 창(1번)만 수신 확인을 보내 보낸 쪽 상태와 동기화한다.
-    if (selfId === "1") safeSendMessage({ type: "muse-tools-leader-instruction-ack", directId: Number(direct.id) || 0 });
+    const directId = Number(direct.id) || 0;
+    if (directId <= (Number(cfg?.museToolsDirectLastId) || 0)) return;
+    const sent = await insertAndSendChatAsync(String(direct.content).trim());
+    if (!sent) return; // 실패 시 lastId 전진·ack 없음, 다음 주기 재시도
+    await safeStorageSet({ museToolsDirectLastId: directId, museToolsDirectPendingAck: directId });
+    const ack = await safeSendMessage({ type: "muse-tools-direct-ack-post", id: selfId, directId });
+    if (ack?.ok) await safeStorageSet({ museToolsDirectPendingAck: 0 });
+    if (selfId === "1") safeSendMessage({ type: "muse-tools-leader-instruction-ack", directId });
+    } finally { directBusy = false; }
   }
 
   let msgBusy = false;
@@ -3327,7 +3519,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     if (msgBusy) return;
     msgBusy = true;
     try {
-      const cfg = await safeStorageGet({ museToolsSelfId: "", museToolsMsgWindowToken: "", museToolsMsgRegistered: false });
+      const cfg = await safeStorageGet({ museToolsSelfId: "", museToolsMsgWindowToken: "", museToolsMsgRegistered: false,
+        museToolsPendingWindowToken: "", museToolsPendingWindowTokenAt: 0, museToolsTokenRotatedAt: 0 });
       let selfId = cfg?.museToolsSelfId || "";
       if (!selfId) {
         // 자기 ID가 저장 안 된 창은 버전 보고와 같은 방식으로 아바타 이름을
@@ -3360,6 +3553,64 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         token = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
         await safeStorageSet({ museToolsMsgWindowToken: token, museToolsMsgRegistered: false });
       }
+      // 승인된 교체 토큰이 있으면 자동으로 적용한다(등록 확인 뒤에만 바꾼다).
+      // 등록 요청은 서버에서 30분 뒤 만료하므로, 승인이 늦어 만료된
+      // pendingToken은 버리고 새 토큰으로 교체 요청을 다시 낸다.
+      // 만료 시각 기록이 없는 옛 pendingToken도 등록이 안 되면 만료로 보고
+      // 재요청해, 교체가 영구히 막히지 않게 한다.
+      let pendingToken = String(cfg?.museToolsPendingWindowToken || "");
+      const pendingAt = Number(cfg?.museToolsPendingWindowTokenAt) || 0;
+      let pendingExpired = false;
+      if (pendingToken && pendingToken === token) {
+        await safeStorageSet({ museToolsPendingWindowToken: "", museToolsPendingWindowTokenAt: 0 });
+        pendingToken = "";
+      } else if (pendingToken) {
+        const d0 = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pendingToken));
+        const h0 = [...new Uint8Array(d0)].map((b) => b.toString(16).padStart(2, "0")).join("");
+        const reg0 = await safeSendMessage({ type: "muse-tools-msg-register", id: selfId, token: pendingToken, tokenHash: h0 });
+        if (reg0?.ok) {
+          token = pendingToken;
+          pendingToken = "";
+          await safeStorageSet({ museToolsMsgWindowToken: token, museToolsPendingWindowToken: "",
+            museToolsPendingWindowTokenAt: 0,
+            museToolsMsgRegistered: true, museToolsTokenRotatedAt: Date.now() });
+        } else if (!pendingAt || Date.now() - pendingAt >= 29 * 60 * 1000) {
+          pendingExpired = true;
+        }
+      }
+      // 토큰 자동 교체: 7일이 지나면 새 토큰 교체 요청을 자동으로 낸다.
+      // 팀장이 표에서 한 번 승인하면 위 경로로 자동 적용되고 옛 토큰은 무효가 된다.
+      // 만료된 교체 요청은 7일 주기를 기다리지 않고 바로 다시 낸다.
+      const rotatedAt = Number(cfg?.museToolsTokenRotatedAt) || 0;
+      if (token && (pendingExpired
+          || (!pendingToken && rotatedAt && Date.now() - rotatedAt > 7 * 24 * 3600 * 1000))) {
+        await runOnceAcrossTabs("muse-tools-token-rotate-request", async () => {
+          const fresh = await safeStorageGet({ museToolsPendingWindowToken: "",
+            museToolsPendingWindowTokenAt: 0, museToolsMsgWindowToken: "" });
+          const freshPending = String(fresh?.museToolsPendingWindowToken || "");
+          const freshAt = Number(fresh?.museToolsPendingWindowTokenAt) || 0;
+          // 다른 탭이 방금 낸 새 요청이 있으면 그 요청을 그대로 쓴다.
+          if (freshPending && freshPending !== pendingToken && freshAt
+              && Date.now() - freshAt < 29 * 60 * 1000) return;
+          const curToken = String(fresh?.museToolsMsgWindowToken || "") || token;
+          const bytes2 = new Uint8Array(32); crypto.getRandomValues(bytes2);
+          const newToken2 = [...bytes2].map((b) => b.toString(16).padStart(2, "0")).join("");
+          const d2 = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(newToken2));
+          const h2 = [...new Uint8Array(d2)].map((b) => b.toString(16).padStart(2, "0")).join("");
+          // 먼저 저장해 다른 탭이 같은 pending을 보게 하고, 되읽어 내 것인지 확인한다.
+          await safeStorageSet({ museToolsPendingWindowToken: newToken2,
+            museToolsPendingWindowTokenAt: Date.now() });
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          const check = await safeStorageGet({ museToolsPendingWindowToken: "" });
+          if (String(check?.museToolsPendingWindowToken || "") !== newToken2) return;
+          const req2 = await safeSendMessage({ type: "muse-tools-register-request", id: selfId, token: curToken, oldToken: curToken, tokenHash: h2 });
+          if (!req2?.ok) {
+            // 요청 자체가 실패하면 만료로 표시해 다음 주기에 다시 요청한다.
+            await safeStorageSet({ museToolsPendingWindowTokenAt: 0 });
+          }
+        });
+      }
+      if (!rotatedAt) await safeStorageSet({ museToolsTokenRotatedAt: Date.now() });
       // 항목 5(검수 #112): 시작 시 무조건 등록하지 않는다. 먼저 읽고,
       // 401 응답을 받은 창만 토큰 해시를 재등록한다(아래 401 처리).
       let res = await safeSendMessage({ type: "muse-tools-msg-inbox", id: selfId, token });
@@ -3371,6 +3622,11 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
         if (reg?.ok) {
           await safeStorageSet({ museToolsMsgRegistered: true });
           res = await safeSendMessage({ type: "muse-tools-msg-inbox", id: selfId, token });
+        } else if (reg?.status === 403) {
+          // 팀장 토큰이 없어 바로 등록이 안 되면 등록 요청을 남긴다.
+          // 팀장이 표에서 한 번 승인하면 다음 확인에서 자동으로 등록된다.
+          await safeSendMessage({ type: "muse-tools-register-request", id: selfId, token, oldToken: token, tokenHash });
+          await safeStorageSet({ museToolsMsgRegistered: false });
         } else if (reg?.status === 409) {
           // 같은 창의 다른 탭이 먼저 등록한 경우(409)는 반복 시도하지 않는다.
           await safeStorageSet({ museToolsMsgRegistered: true });
@@ -3380,15 +3636,13 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       }
       const msg = res?.ok && Array.isArray(res.messages) ? res.messages[0] : null;
       if (!msg) return;
-      const input = findChatInput();
-      if (!input) return;
-      const current = "value" in input ? input.value : input.innerText;
-      if (current.trim()) return;
+      if (!(await inDesignatedReportRoom())) return;
       let text = String(msg.content || "").trim();
       for (const file of (msg.files || [])) {
         text += "\n파일: " + String(file.path || "") + " (center muse 폴더)";
       }
-      insertAndSendChat(text);
+      const sent = await insertAndSendChatAsync(text);
+      if (!sent) return;
       await safeSendMessage({ type: "muse-tools-msg-seen", id: selfId, token, last: Number(msg.no) || 0 });
     } catch (e) {
       try { safeSendMessage({ type: "muse-tools-approval-card-stuck-report",
@@ -3418,7 +3672,20 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       } catch {}
     }
     if (!selfId) return;
-    safeSendMessage({ type: "muse-tools-version-post", bases: ["https://center.tailf3bf7b.ts.net"], id: selfId, version: sharedWindow.__museToolsTampermonkey?.version || "" });
+    ensureRulesAck(selfId);
+    const st = await safeStorageGet({ museToolsDirectLastId: 0, museToolsBroadcastLastId: 0,
+      museToolsUsageAutoOff: false, museToolsMsgRegistered: false, museToolsRulesHash: "" });
+    safeSendMessage({ type: "muse-tools-version-post", bases: ["https://center.tailf3bf7b.ts.net"], id: selfId,
+      version: sharedWindow.__museToolsTampermonkey?.version || "",
+      installedVersion: sharedWindow.__museToolsInstalledVersion || "",
+      status: { at: new Date().toISOString(),
+        directLastId: Number(st?.museToolsDirectLastId) || 0,
+        broadcastLastId: Number(st?.museToolsBroadcastLastId) || 0,
+        usageAutoOff: Boolean(st?.museToolsUsageAutoOff),
+        tokenRegistered: Boolean(st?.museToolsMsgRegistered),
+        rulesAcked: Boolean(st?.museToolsRulesHash),
+        reportRoomName: (await reportRoomState()).name,
+        reportRoomPresent: (await reportRoomState()).present } });
   }
   sharedWindow.__museToolsPollBroadcast = pollBroadcast;
   sharedWindow.__museToolsPollDirect = pollDirect;
@@ -3576,7 +3843,9 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
   let overlapTimer = null;
   let panelLiveTimer = null;
 
+  let panelOutsideHandler = null;
   function closePanel() {
+    if (panelOutsideHandler) { document.removeEventListener("pointerdown", panelOutsideHandler, true); panelOutsideHandler = null; }
     if (overlapTimer) { clearInterval(overlapTimer); overlapTimer = null; }
     if (panelLiveTimer) { clearInterval(panelLiveTimer); panelLiveTimer = null; }
     panel?.remove();
@@ -3639,6 +3908,14 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     panel.id = "muse-tools-settings-panel";
     (document.body || document.documentElement).appendChild(panel);
     const thisPanel = panel;
+    // 설정 창 바깥을 클릭하면 닫는다(톱니 버튼 클릭은 토글에 맡긴다).
+    panelOutsideHandler = (event) => {
+      if (!panel || panel !== thisPanel) return;
+      if (thisPanel.contains(event.target)) return;
+      if (event.target.closest?.("#muse-tools-settings-button")) return;
+      closePanel();
+    };
+    document.addEventListener("pointerdown", panelOutsideHandler, true);
     let cfg;
     try { cfg = await safeStorageGet(DEFAULTS); } catch { if (panel === thisPanel) closePanel(); return; }
     if (!cfg || typeof cfg !== "object") { if (panel === thisPanel) closePanel(); return; }
@@ -3845,8 +4122,51 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
     selfSelect.id = "muse-tools-self-select";
     selfSelect.style.cssText = "padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee;font-size:12px";
     const selfHint = el("span", "flex:none;white-space:nowrap;color:#ffd479", "");
-    selfRow.append(el("span", "flex:none;white-space:nowrap", "내 이름"), selfSelect, selfHint);
+    const tokenRotateButton = el("button", "flex:none;padding:4px 8px;border:1px solid #555;border-radius:6px;background:#333;color:#fff;cursor:pointer;font-size:11px;white-space:nowrap", "창 토큰 교체");
+    tokenRotateButton.type = "button";
+    tokenRotateButton.addEventListener("click", async () => {
+      const cfgT = await safeStorageGet({ museToolsSelfId: "", museToolsMsgWindowToken: "" });
+      const myId = String(cfgT?.museToolsSelfId || selfId || "");
+      const oldToken = String(cfgT?.museToolsMsgWindowToken || "");
+      if (!myId || !oldToken) { say("창 토큰 교체 실패: 자기 ID나 기존 토큰이 없습니다."); return; }
+      const bytes = new Uint8Array(32); crypto.getRandomValues(bytes);
+      const newToken = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(newToken));
+      const tokenHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+      // 교체는 팀장 승인 뒤 자동으로 적용된다. 승인 전에는 옛 토큰을 쓴다.
+      const reg = await safeSendMessage({ type: "muse-tools-register-request", id: myId, token: oldToken, oldToken, tokenHash });
+      if (reg?.ok) {
+        await safeStorageSet({ museToolsPendingWindowToken: newToken,
+          museToolsPendingWindowTokenAt: Date.now() });
+        say("창 토큰 교체 요청을 보냈습니다. 팀장이 표에서 승인하면 자동으로 교체됩니다.");
+      } else say("창 토큰 교체 요청 실패: " + (reg?.error || reg?.status || "연결 실패"));
+    });
+    selfRow.append(el("span", "flex:none;white-space:nowrap", "내 이름"), selfSelect, selfHint, tokenRotateButton);
     usageBox.appendChild(selfRow);
+    // 보고 사이드 채팅 이름: 내 이름 줄 아래 한 줄, 입력하면 바로 저장,
+    // 오른쪽에 있음·없음 표시. 기존 설정 스타일과 통일한다.
+    const reportRoomRow = el("div", "display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin:8px 0 0;font-size:12px;color:#bbb");
+    reportRoomRow.id = "muse-tools-report-room-row";
+    const reportRoomInput = document.createElement("input");
+    reportRoomInput.type = "text";
+    reportRoomInput.value = String(cfg.museToolsReportRoomName || "").trim() || "사원 보고";
+    reportRoomInput.setAttribute("aria-label", "보고 사이드 채팅 이름");
+    reportRoomInput.style.cssText = "flex:1;min-width:0;box-sizing:border-box;padding:4px;border:1px solid #555;border-radius:5px;background:#222;color:#eee;font-size:12px";
+    const reportRoomPresent = el("span", "flex:none;white-space:nowrap", "");
+    const refreshReportRoomPresent = async () => {
+      try {
+        const state = await sharedWindow.__museToolsReportRoomState?.({ museToolsReportRoomName: reportRoomInput.value });
+        reportRoomPresent.textContent = state?.present ? "있음" : "없음";
+        reportRoomPresent.style.color = state?.present ? "#9fd89f" : "#ffd479";
+      } catch { reportRoomPresent.textContent = "없음"; }
+    };
+    reportRoomInput.addEventListener("input", () => {
+      safeStorageSet({ museToolsReportRoomName: reportRoomInput.value.trim() });
+      refreshReportRoomPresent();
+    });
+    reportRoomRow.append(el("span", "flex:none;white-space:nowrap", "보고 사이드 채팅"), reportRoomInput, reportRoomPresent);
+    usageBox.appendChild(reportRoomRow);
+    refreshReportRoomPresent();
     let selfId = cfg.museToolsSelfId || "";
     let selfName = cfg.museToolsSelfName || "";
     const refreshSelfSelect = (entries) => {
@@ -4127,7 +4447,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
           const table = el("table", "width:100%;border-collapse:collapse;font-size:12px");
           table.id = "muse-tools-employee-table";
           const headRow = document.createElement("tr");
-          for (const text of ["순서", "ID", "이름", "역할", "사용량", "리셋", "연결 상태"]) {
+          for (const text of ["순서", "ID", "이름", "역할", "실행 버전", "설치 버전", "상태", "사용량", "리셋", "연결 상태"]) {
             headRow.appendChild(el("th", "text-align:left;border-bottom:1px solid #444;padding:3px 4px;color:#bbb;white-space:nowrap", text));
           }
           table.appendChild(headRow);
@@ -4205,6 +4525,16 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
             }
             // 역할은 서버 표 자료(row.role)에서만 읽어 표시한다. 이름·역할 목록 하드코딩 없음.
             const roleCell = el("td", "padding:3px 4px;white-space:nowrap", String(row?.role || ""));
+            const runningCell = el("td", "padding:3px 4px;white-space:nowrap", String(row?.version || ""));
+            const installedCell = el("td", "padding:3px 4px;white-space:nowrap", String(row?.installedVersion || ""));
+            const ws = row?.windowStatus || {};
+            const statusText = [ws.at ? "보고 " + koreaDateTimeText(ws.at) : "",
+              "direct lastId " + (ws.directLastId ?? 0), "broadcast lastId " + (ws.broadcastLastId ?? 0),
+              ws.tokenRegistered ? "토큰 등록" : "토큰 미등록",
+              "보고 사이드 채팅 " + (ws.reportRoomName || "") + " " + (ws.reportRoomPresent ? "있음" : "없음"),
+              ws.usageAutoOff ? "사용량 자동꺼짐" : "", ws.rulesAcked ? "규칙확인" : "",
+              row?.pendingRegister ? "등록 요청 대기" : ""].filter(Boolean).join(" · ");
+            const windowStatusCell = el("td", "padding:3px 4px;white-space:nowrap;color:#bbb", statusText);
             const raw = row?.value ?? row?.usage ?? "";
             const value = el("td", "padding:3px 4px;white-space:nowrap", raw === "" ? "" : String(Number(raw)));
             const reset = el("td", "padding:3px 4px;color:#bbb;white-space:nowrap", resetDateText(row?.resetsAt));
@@ -4270,7 +4600,7 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
               statusCell.appendChild(nameNode);
               if (index < others.length - 1) statusCell.appendChild(el("span", "color:#777", ", "));
             });
-            tr.append(orderCell, addr, nameCell, roleCell, value, reset, statusCell);
+            tr.append(orderCell, addr, nameCell, roleCell, runningCell, installedCell, windowStatusCell, value, reset, statusCell);
             table.appendChild(tr);
           }
           namesBox.replaceChildren(table);
@@ -4474,8 +4804,10 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       if (changed) renderRecords();
     }); } catch {}
     bodyBox.appendChild(recordsBox);
-    // 자동 업데이트: 최근 기록 아래 구분선 아래에 둔다. 기본 켜짐.
-    bodyBox.appendChild(divider());
+    // 자동 업데이트: 자동 허용 스위치 아래로 이동한다. 순서는 자동 허용
+    // 스위치 세 개, 자동 업데이트, 전체 발송, 사원 현황, 최근 기록이다.
+    const autoUpdateDivider = divider();
+    bodyBox.appendChild(autoUpdateDivider);
     const versionField = (label) => {
       const span = el("span", "flex:none;white-space:nowrap;color:#eee");
       span.setAttribute("aria-label", label);
@@ -4517,10 +4849,11 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       latestVersionField.style.fontWeight = newer ? "700" : "";
       autoUpdateCheckField.textContent = `확인 ${formatCheckTime(last)}`;
     };
-    bodyBox.appendChild(switchRow("자동 업데이트", cfg.museToolsAutoUpdateEnabled !== false, (on) => {
+    const autoUpdateSwitch = switchRow("자동 업데이트", cfg.museToolsAutoUpdateEnabled !== false, (on) => {
       safeStorageSet({ museToolsAutoUpdateEnabled: on });
       if (on) { safeSendMessage({ type: "muse-tools-auto-update-check" }); setTimeout(refreshAutoUpdateInfo, 1500); }
-    }));
+    });
+    bodyBox.appendChild(autoUpdateSwitch);
     const autoUpdatePeriodRow = el("div", "display:flex;align-items:center;gap:6px;flex-wrap:nowrap;margin:8px 0 0;font-size:12px;color:#bbb");
     const autoUpdatePeriodInput = document.createElement("input");
     autoUpdatePeriodInput.type = "number"; autoUpdatePeriodInput.min = "1"; autoUpdatePeriodInput.max = "1440"; autoUpdatePeriodInput.step = "1";
@@ -4539,6 +4872,8 @@ setTimeout(() => { try { document.querySelector("#muse-tools-usage-circle")?.cli
       el("span", "flex:none;white-space:nowrap", "신규"), latestVersionField,
       el("span", "flex:none;white-space:nowrap", "·"), autoUpdateCheckField);
     bodyBox.append(autoUpdatePeriodRow, status);
+    // 자동 업데이트 묶음을 전체 발송(noticeBox) 앞으로 옮긴다.
+    noticeBox.before(autoUpdateDivider, autoUpdateSwitch, autoUpdatePeriodRow);
     refreshAutoUpdateInfo();
     if (panelLiveTimer) clearInterval(panelLiveTimer);
     panelLiveTimer = setInterval(() => {
